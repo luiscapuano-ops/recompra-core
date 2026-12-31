@@ -106,7 +106,13 @@ export interface PriceBenchmarksDataStore {
     limitUsers?: number;
     limitPurchasesPerUser?: number;
   }): Promise<Array<Record<string, unknown> & { id: string; uid?: string }>>;
-  listMarketPriceCache(limit?: number): Promise<Array<Record<string, unknown> & { id: string }>>;
+  listMarketPriceCache(
+    limit?: number,
+    options?: {
+      productTypeKeys?: ReadonlyArray<string>;
+      network?: string;
+    },
+  ): Promise<Array<Record<string, unknown> & { id: string }>>;
   listGlobalCatalog(limit?: number): Promise<Array<Record<string, unknown> & { id: string }>>;
 }
 
@@ -390,11 +396,28 @@ export class FirestorePriceBenchmarksStore implements PriceBenchmarksDataStore {
     const uidFilter = options?.uid?.trim();
     const limitPerUser = Math.max(1, Math.min(400, options?.limitPurchasesPerUser ?? 150));
 
+    const purchaseFields = [
+      'supermercado',
+      'rede',
+      'estabelecimento',
+      'mercado',
+      'nome_estabelecimento',
+      'store_name',
+      'data_emissao',
+      'data_compra',
+      'dataEmissao',
+      'created_at',
+      'updated_at',
+      'itens',
+      'items',
+    ] as const;
+
     if (uidFilter) {
       const safeUid = sanitizeFirestoreDocId(uidFilter);
       try {
         const snap = await this.db
           .collection(`users/${safeUid}/compras`)
+          .select(...purchaseFields)
           .limit(limitPerUser)
           .get();
         return snap.docs.map((doc) => ({
@@ -410,7 +433,7 @@ export class FirestorePriceBenchmarksStore implements PriceBenchmarksDataStore {
     const limitUsers = Math.max(1, Math.min(80, options?.limitUsers ?? 40));
     const userIds = new Set<string>();
     try {
-      const usersSnap = await this.db.collection('users').limit(limitUsers).get();
+      const usersSnap = await this.db.collection('users').select().limit(limitUsers).get();
       for (const doc of usersSnap.docs) userIds.add(doc.id);
     } catch {
       // ignora se coleção users não tiver documentos diretos
@@ -419,6 +442,7 @@ export class FirestorePriceBenchmarksStore implements PriceBenchmarksDataStore {
     try {
       const groupSnap = await this.db
         .collectionGroup('compras')
+        .select(...purchaseFields)
         .limit(limitUsers * limitPerUser)
         .get();
       if (groupSnap.docs.length > 0) {
@@ -440,6 +464,7 @@ export class FirestorePriceBenchmarksStore implements PriceBenchmarksDataStore {
       try {
         const snap = await this.db
           .collection(`users/${sanitizeFirestoreDocId(uid)}/compras`)
+          .select(...purchaseFields)
           .limit(limitPerUser)
           .get();
         for (const doc of snap.docs) {
@@ -457,45 +482,94 @@ export class FirestorePriceBenchmarksStore implements PriceBenchmarksDataStore {
   }
 
   async listMarketPriceCache(
-    limit = 3000,
+    limit = 1500,
+    options?: {
+      productTypeKeys?: ReadonlyArray<string>;
+      network?: string;
+    },
   ): Promise<Array<Record<string, unknown> & { id: string }>> {
+    const skuSelectFields = [
+      'network',
+      'store_product_name',
+      'mapped_product_type_key',
+      'price',
+      'regular_price',
+      'promo_price',
+      'in_stock',
+      'product_url',
+      'measurement_unit',
+      'unit_multiplier',
+      'gtin',
+      'updated_at',
+    ] as const;
+
+    const mapDoc = (
+      doc: { id: string; data: () => unknown },
+    ): Record<string, unknown> & { id: string } => {
+      const data = (doc.data() as Record<string, unknown> | undefined) ?? {};
+      return {
+        id: doc.id,
+        ...data,
+        rede_slug: data.network,
+        market: data.network,
+        product_name: data.store_product_name,
+        descricao: data.store_product_name,
+        product_type_key: data.mapped_product_type_key,
+        effective_price: data.price,
+        price: data.price,
+        available: data.in_stock,
+        source_url: data.product_url,
+      };
+    };
+
+    const safeLimit = Math.max(1, Math.min(3000, Math.floor(limit)));
+    const normalizedNetwork = options?.network
+      ? normalizeMarketForBenchmark(options.network).redeSlug
+      : '';
+    const uniqueKeys = Array.from(
+      new Set(
+        (options?.productTypeKeys ?? [])
+          .map((k) => k.trim().toLowerCase())
+          .filter(Boolean),
+      ),
+    );
+
     try {
+      // Quando `productTypeKeys` está presente, usa o índice composto `mapped_product_type_key + in_stock`
+      // (ou `mapped_product_type_key + network + in_stock`) com `.select(...)` e `.limit(...)`
+      if (uniqueKeys.length > 0) {
+        const CHUNK_SIZE = 30;
+        const collected: Array<Record<string, unknown> & { id: string }> = [];
+        for (let i = 0; i < uniqueKeys.length && collected.length < safeLimit; i += CHUNK_SIZE) {
+          const chunk = uniqueKeys.slice(i, i + CHUNK_SIZE);
+          const remaining = safeLimit - collected.length;
+          let q = this.db
+            .collection('store_sku_index')
+            .where('mapped_product_type_key', 'in', chunk)
+            .where('in_stock', '==', true);
+          if (normalizedNetwork) {
+            q = q.where('network', '==', normalizedNetwork);
+          }
+          const snap = await q.select(...skuSelectFields).limit(remaining).get();
+          for (const doc of snap.docs) {
+            collected.push(mapDoc(doc));
+          }
+        }
+        return collected;
+      }
+
       // Redirecionado de `market_price_cache` (aposentada) para `store_sku_index` (Fase A)
-      const snap = await this.db
+      let query = this.db
         .collection('store_sku_index')
-        .where('in_stock', '==', true)
-        .select(
-          'network',
-          'store_product_name',
-          'mapped_product_type_key',
-          'price',
-          'regular_price',
-          'promo_price',
-          'in_stock',
-          'product_url',
-          'measurement_unit',
-          'unit_multiplier',
-          'gtin',
-          'updated_at',
-        )
-        .limit(limit)
+        .where('in_stock', '==', true);
+      if (normalizedNetwork) {
+        query = query.where('network', '==', normalizedNetwork);
+      }
+      const snap = await query
+        .select(...skuSelectFields)
+        .limit(safeLimit)
         .get();
-      return snap.docs.map((doc) => {
-        const data = (doc.data() as Record<string, unknown> | undefined) ?? {};
-        return {
-          id: doc.id,
-          ...data,
-          rede_slug: data.network,
-          market: data.network,
-          product_name: data.store_product_name,
-          descricao: data.store_product_name,
-          product_type_key: data.mapped_product_type_key,
-          effective_price: data.price,
-          price: data.price,
-          available: data.in_stock,
-          source_url: data.product_url,
-        };
-      });
+      return snap.docs.map((doc) => mapDoc(doc));
     } catch {
       return [];
     }
@@ -546,7 +620,12 @@ export async function computePriceBenchmarks(
 
   const [purchases, cacheDocs, catalogDocs, taxonomyNodes] = await Promise.all([
     store.listUserPurchases({ uid: params.uid }).catch(() => []),
-    store.listMarketPriceCache(1500).catch(() => []),
+    store
+      .listMarketPriceCache(1500, {
+        productTypeKeys: params.productTypeKeys,
+        network: params.network,
+      })
+      .catch(() => []),
     store.listGlobalCatalog(2000).catch(() => []),
     taxonomyStore.listTaxonomyNodes(1500).catch(() => []),
   ]);

@@ -2041,11 +2041,57 @@ export async function executeRecalculateUser(
   };
 }
 
+export const DEFAULT_RECALCULATE_SHARED_READ_CACHE_TTL_MS = 90_000;
+
+interface RecalculateSharedReadCacheEntry {
+  expiresAtMs: number;
+  docs: Array<Record<string, unknown> & { id: string }>;
+}
+
+interface RecalculateSharedReadCacheBucket {
+  globalCatalog?: RecalculateSharedReadCacheEntry;
+  globalCatalogInFlight?: Promise<Array<Record<string, unknown> & { id: string }>>;
+  productTaxonomy?: RecalculateSharedReadCacheEntry;
+  productTaxonomyInFlight?: Promise<Array<Record<string, unknown> & { id: string }>>;
+}
+
+const recalculateSharedReadCache = new WeakMap<Firestore, RecalculateSharedReadCacheBucket>();
+
+export function clearRecalculateSharedReadCache(db?: Firestore): void {
+  if (db) {
+    recalculateSharedReadCache.delete(db);
+  }
+}
+
+function getSharedReadCacheBucket(db: Firestore): RecalculateSharedReadCacheBucket {
+  let bucket = recalculateSharedReadCache.get(db);
+  if (!bucket) {
+    bucket = {};
+    recalculateSharedReadCache.set(db, bucket);
+  }
+  return bucket;
+}
+
 export class FirestoreRecalculateUserStore implements RecalculateUserStore {
   private readonly db: Firestore;
+  private readonly cacheTtlMs: number;
+  private readonly nowFn: () => number;
 
-  constructor(db?: Firestore) {
+  constructor(
+    db?: Firestore,
+    options?: {
+      sharedReadCacheTtlMs?: number;
+      nowFn?: () => number;
+    },
+  ) {
     this.db = db ?? getDb();
+    this.cacheTtlMs =
+      typeof options?.sharedReadCacheTtlMs === 'number' &&
+      Number.isFinite(options.sharedReadCacheTtlMs) &&
+      options.sharedReadCacheTtlMs >= 0
+        ? Math.floor(options.sharedReadCacheTtlMs)
+        : DEFAULT_RECALCULATE_SHARED_READ_CACHE_TTL_MS;
+    this.nowFn = options?.nowFn ?? (() => Date.now());
   }
 
   async listUserPurchases(uid: string): Promise<Array<Record<string, unknown> & { id: string }>> {
@@ -2054,8 +2100,42 @@ export class FirestoreRecalculateUserStore implements RecalculateUserStore {
   }
 
   async listGlobalCatalog(): Promise<Array<Record<string, unknown> & { id: string }>> {
-    const snap = await this.db.collection('global_products_catalog').get();
-    return snap.docs.map((doc) => ({ id: doc.id, ...(doc.data() as Record<string, unknown>) }));
+    if (this.cacheTtlMs <= 0) {
+      const snap = await this.db.collection('global_products_catalog').get();
+      return snap.docs.map((doc) => ({ id: doc.id, ...(doc.data() as Record<string, unknown>) }));
+    }
+
+    const bucket = getSharedReadCacheBucket(this.db);
+    const nowMs = this.nowFn();
+    if (bucket.globalCatalog && nowMs < bucket.globalCatalog.expiresAtMs) {
+      return bucket.globalCatalog.docs.map((d) => ({ ...d }));
+    }
+    if (bucket.globalCatalogInFlight) {
+      const docs = await bucket.globalCatalogInFlight;
+      return docs.map((d) => ({ ...d }));
+    }
+
+    const loadPromise = this.db
+      .collection('global_products_catalog')
+      .get()
+      .then((snap) => {
+        const docs = snap.docs.map((doc) => ({
+          id: doc.id,
+          ...(doc.data() as Record<string, unknown>),
+        }));
+        bucket.globalCatalog = {
+          expiresAtMs: this.nowFn() + this.cacheTtlMs,
+          docs,
+        };
+        return docs;
+      })
+      .finally(() => {
+        bucket.globalCatalogInFlight = undefined;
+      });
+
+    bucket.globalCatalogInFlight = loadPromise;
+    const docs = await loadPromise;
+    return docs.map((d) => ({ ...d }));
   }
 
   async listUserPreferences(_uid: string): Promise<Array<Record<string, unknown> & { id: string }>> {
@@ -2084,8 +2164,42 @@ export class FirestoreRecalculateUserStore implements RecalculateUserStore {
   }
 
   async listProductTaxonomy(): Promise<Array<Record<string, unknown> & { id: string }>> {
-    const snap = await this.db.collection('product_taxonomy').get();
-    return snap.docs.map((doc) => ({ id: doc.id, ...(doc.data() as Record<string, unknown>) }));
+    if (this.cacheTtlMs <= 0) {
+      const snap = await this.db.collection('product_taxonomy').get();
+      return snap.docs.map((doc) => ({ id: doc.id, ...(doc.data() as Record<string, unknown>) }));
+    }
+
+    const bucket = getSharedReadCacheBucket(this.db);
+    const nowMs = this.nowFn();
+    if (bucket.productTaxonomy && nowMs < bucket.productTaxonomy.expiresAtMs) {
+      return bucket.productTaxonomy.docs.map((d) => ({ ...d }));
+    }
+    if (bucket.productTaxonomyInFlight) {
+      const docs = await bucket.productTaxonomyInFlight;
+      return docs.map((d) => ({ ...d }));
+    }
+
+    const loadPromise = this.db
+      .collection('product_taxonomy')
+      .get()
+      .then((snap) => {
+        const docs = snap.docs.map((doc) => ({
+          id: doc.id,
+          ...(doc.data() as Record<string, unknown>),
+        }));
+        bucket.productTaxonomy = {
+          expiresAtMs: this.nowFn() + this.cacheTtlMs,
+          docs,
+        };
+        return docs;
+      })
+      .finally(() => {
+        bucket.productTaxonomyInFlight = undefined;
+      });
+
+    bucket.productTaxonomyInFlight = loadPromise;
+    const docs = await loadPromise;
+    return docs.map((d) => ({ ...d }));
   }
 
   async getUserHouseholdProfile(uid: string): Promise<Record<string, unknown> | null> {

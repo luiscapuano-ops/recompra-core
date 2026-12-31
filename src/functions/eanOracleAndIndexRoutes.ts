@@ -121,6 +121,7 @@ const RunEanOracleBatchBodySchema = z.object({
 const REGISTERED_INDEX_SLUGS = getRegisteredNetworkSlugs();
 
 const SyncStoreEanIndexBodySchema = z.object({
+  network: z.enum(REGISTERED_INDEX_SLUGS as [string, ...string[]]).optional(),
   networks: z
     .array(
       z.enum(
@@ -720,14 +721,31 @@ export function createAdminEanOracleAndIndexRouter(
       }
 
       const obaFlagEnabled = isObaHortifrutiEnabled({ envSource: deps?.envSource });
-      const requestedNetworks = parsed.data.networks;
-      const isSingleObaRequest =
-        Array.isArray(requestedNetworks) &&
-        requestedNetworks.length === 1 &&
-        requestedNetworks[0] === 'oba';
+      const rawRequestedNetworks =
+        parsed.data.networks ?? (parsed.data.network ? [parsed.data.network] : undefined);
+      const requestedNetworks = Array.isArray(rawRequestedNetworks)
+        ? Array.from(new Set(rawRequestedNetworks))
+        : [];
+
+      // Proteção Anti-504: chamadas HTTP síncronas aceitam estritamente 1 rede por requisição.
+      // Sincronizações multi-rede completas permanecem no cron/pipeline assíncrono.
+      if (requestedNetworks.length !== 1) {
+        res.status(400).json({
+          ok: false,
+          error: {
+            code: 'SINGLE_NETWORK_REQUIRED',
+            message:
+              'A sincronização síncrona HTTP aceita estritamente 1 rede por chamada (informe networks: ["<slug>"] ou network: "<slug>"). Para sincronizar múltiplas redes, itere 1 rede por requisição ou use o cron assíncrono.',
+          },
+        });
+        return;
+      }
+
+      const singleNetworkSlug = requestedNetworks[0] as StoreSkuIndexNetworkSlug;
+      const isSingleObaRequest = singleNetworkSlug === 'oba';
 
       if (
-        requestedNetworks?.includes('oba') &&
+        isSingleObaRequest &&
         !obaFlagEnabled &&
         !parsed.data.dry_run &&
         !parsed.data.allow_isolated_test
@@ -757,8 +775,7 @@ export function createAdminEanOracleAndIndexRouter(
           return;
         }
 
-        const targetNetworks = (requestedNetworks ??
-          getActiveStoreSkuIndexNetworks(deps?.envSource)) as StoreSkuIndexNetworkSlug[];
+        const targetNetworks: StoreSkuIndexNetworkSlug[] = [singleNetworkSlug];
         const summary = await syncSpStoreEanIndexAndBatchPrices(
           {
             networks: targetNetworks,

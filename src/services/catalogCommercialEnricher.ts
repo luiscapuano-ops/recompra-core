@@ -232,7 +232,7 @@ export interface CatalogCommercialBatchSummary {
 
 export interface StoreEanIndexLookupHit {
   ean: string;
-  network: 'mambo' | 'naturaldaterra' | 'paodeacucar';
+  network: string;
   store_sku_id: string;
   product_id: string;
   store_product_name: string;
@@ -249,9 +249,7 @@ export interface CatalogCommercialEnricherStore {
   listSandboxDocs?(limit?: number): Promise<Array<Record<string, unknown> & { id: string }>>;
   lookupStoreEanIndexByEans?(
     eans: ReadonlyArray<string>,
-  ): Promise<
-    Map<string, Partial<Record<'mambo' | 'naturaldaterra' | 'paodeacucar', StoreEanIndexLookupHit>>>
-  >;
+  ): Promise<Map<string, Partial<Record<string, StoreEanIndexLookupHit>>>>;
   upsertMarketPriceCacheCandidate?(
     candidate: StoreCatalogCandidate,
     context: { productTypeKey?: string | null; nowIso: string },
@@ -2125,13 +2123,8 @@ export class FirestoreCatalogCommercialEnricherStore implements CatalogCommercia
 
   async lookupStoreEanIndexByEans(
     eans: ReadonlyArray<string>,
-  ): Promise<
-    Map<string, Partial<Record<'mambo' | 'naturaldaterra' | 'paodeacucar', StoreEanIndexLookupHit>>>
-  > {
-    const out = new Map<
-      string,
-      Partial<Record<'mambo' | 'naturaldaterra' | 'paodeacucar', StoreEanIndexLookupHit>>
-    >();
+  ): Promise<Map<string, Partial<Record<string, StoreEanIndexLookupHit>>>> {
+    const out = new Map<string, Partial<Record<string, StoreEanIndexLookupHit>>>();
     const queryGtinsSet = new Set<string>();
     const canonicalByQueryGtin = new Map<string, string>();
     for (const raw of eans) {
@@ -2150,17 +2143,31 @@ export class FirestoreCatalogCommercialEnricherStore implements CatalogCommercia
     const queryGtins = Array.from(queryGtinsSet);
     if (queryGtins.length === 0) return out;
 
+    const activeNetworkSlugs = new Set<string>(getActiveNetworkSlugs());
+
     // Redirecionado de `store_ean_index` (aposentada) para `store_sku_index` (Fase A)
     const CHUNK = 30;
     const col = this.db.collection('store_sku_index');
     for (let i = 0; i < queryGtins.length; i += CHUNK) {
       const slice = queryGtins.slice(i, i + CHUNK);
-      const snap = await col.where('gtin', 'in', slice).get().catch(() => null);
+      const snap = await col
+        .where('gtin', 'in', slice)
+        .select(
+          'network',
+          'gtin',
+          'ean',
+          'store_sku_id',
+          'product_id',
+          'store_product_name',
+          'updated_at',
+        )
+        .get()
+        .catch(() => null);
       if (!snap) continue;
       for (const doc of snap.docs) {
         const data = (doc.data() as Record<string, unknown> | undefined) ?? {};
-        const netRaw = readStr(data, ['network']).toLowerCase();
-        if (netRaw !== 'mambo' && netRaw !== 'naturaldaterra' && netRaw !== 'paodeacucar') continue;
+        const netSlug = normalizeOptionalRetailNetworkSlug(readStr(data, ['network']));
+        if (!netSlug || !activeNetworkSlugs.has(netSlug)) continue;
         const recEan = validateGs1Gtin(data.gtin ?? data.ean).gtin_valido;
         const storeSkuId = readStr(data, ['store_sku_id']);
         const productId = readStr(data, ['product_id']) || storeSkuId;
@@ -2170,14 +2177,14 @@ export class FirestoreCatalogCommercialEnricherStore implements CatalogCommercia
         const mapKey = canonicalByQueryGtin.get(recEan) ?? recEan;
         const hit: StoreEanIndexLookupHit = {
           ean: recEan,
-          network: netRaw,
+          network: netSlug,
           store_sku_id: storeSkuId,
           product_id: productId,
           store_product_name: storeProductName,
           updated_at: readStr(data, ['updated_at']) || new Date(0).toISOString(),
         };
         const byNet = out.get(mapKey) ?? {};
-        byNet[netRaw] = hit;
+        byNet[netSlug] = hit;
         out.set(mapKey, byNet);
       }
     }
@@ -2386,13 +2393,10 @@ export async function enrichCatalogMissingEanBatch(
   const rawStoreEanIndexMap =
     batchExistingGtins.length > 0 && typeof store.lookupStoreEanIndexByEans === 'function'
       ? await store.lookupStoreEanIndexByEans(batchExistingGtins).catch(() => new Map())
-      : new Map<
-          string,
-          Partial<Record<'mambo' | 'naturaldaterra' | 'paodeacucar', StoreEanIndexLookupHit>>
-        >();
+      : new Map<string, Partial<Record<string, StoreEanIndexLookupHit>>>();
   const storeEanIndexByCollisionKey = new Map<
     string,
-    Partial<Record<'mambo' | 'naturaldaterra' | 'paodeacucar', StoreEanIndexLookupHit>>
+    Partial<Record<string, StoreEanIndexLookupHit>>
   >();
   for (const [hitEan, byNet] of rawStoreEanIndexMap.entries()) {
     storeEanIndexByCollisionKey.set(hitEan, byNet);
@@ -2852,11 +2856,7 @@ export async function enrichCatalogMissingEanBatch(
 
       const cacheByNetwork = new Map<KnownNetworkSlug, StoreCatalogCandidate[]>();
       for (const redeSlug of prioritizedNetworks) {
-        const idxHit =
-          eanIndexHitsForDoc &&
-          (redeSlug === 'mambo' || redeSlug === 'naturaldaterra' || redeSlug === 'paodeacucar')
-            ? (eanIndexHitsForDoc[redeSlug] ?? null)
-            : null;
+        const idxHit = eanIndexHitsForDoc ? (eanIndexHitsForDoc[redeSlug] ?? null) : null;
 
         const localMatches = findCandidatesInLocalCaches({
           redeSlug,

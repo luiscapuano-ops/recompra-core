@@ -195,13 +195,21 @@ export function createIntelligenceRouter(deps?: IntelligenceRoutesDeps): Router 
         ? false
         : true;
 
+    const effectiveUid =
+      parsedQuery.data.uid ??
+      (res.locals.authKind === 'firebase_jwt' &&
+      typeof res.locals.authUid === 'string' &&
+      res.locals.authUid.trim()
+        ? res.locals.authUid.trim()
+        : undefined);
+
     try {
       const payload = await computePriceBenchmarks(
         {
           productTypeKeys,
           macro: parsedQuery.data.macro,
           network: parsedQuery.data.network,
-          uid: parsedQuery.data.uid,
+          uid: effectiveUid,
           includeStaleCache,
           limit: parsedQuery.data.limit,
         },

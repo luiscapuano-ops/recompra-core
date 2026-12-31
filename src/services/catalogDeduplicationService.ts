@@ -66,7 +66,10 @@ export interface CatalogDeduplicationStore {
   listCatalogDocs(): Promise<Array<Record<string, unknown> & { id: string }>>;
   listDeparaReferenceDocs(): Promise<CatalogReferenceDoc[]>;
   listShoppingListReferenceDocs(): Promise<CatalogReferenceDoc[]>;
-  listUserExpandedItemReferenceDocs?(targetUids?: ReadonlyArray<string>): Promise<CatalogReferenceDoc[]>;
+  listUserExpandedItemReferenceDocs?(
+    targetUids?: ReadonlyArray<string>,
+    absorbedIds?: ReadonlyArray<string>,
+  ): Promise<CatalogReferenceDoc[]>;
   applyDeduplicationMutations(mutations: {
     winnerUpdates: Array<{ docId: string; patch: Record<string, unknown> }>;
     referenceUpdates: Array<{ docPath: string; patch: Record<string, unknown> }>;
@@ -707,7 +710,14 @@ export class FirestoreCatalogDeduplicationStore implements CatalogDeduplicationS
 
   async listUserExpandedItemReferenceDocs(
     targetUids?: ReadonlyArray<string>,
+    absorbedIds?: ReadonlyArray<string>,
   ): Promise<CatalogReferenceDoc[]> {
+    // Short-circuit obrigatório: sem IDs absorvidos não há referência a reescrever
+    if (absorbedIds && absorbedIds.length === 0) {
+      return [];
+    }
+
+    const selectFields = [...REFERENCE_ID_FIELDS, 'uid'] as const;
     const byPath = new Map<string, CatalogReferenceDoc>();
 
     if (Array.isArray(targetUids) && targetUids.length > 0) {
@@ -720,6 +730,7 @@ export class FirestoreCatalogDeduplicationStore implements CatalogDeduplicationS
             .collection('users')
             .doc(uid)
             .collection(USER_EXPANDED_ITEMS_SUBCOLLECTION)
+            .select(...selectFields)
             .get();
           for (const doc of snap.docs) {
             byPath.set(doc.ref.path, {
@@ -736,7 +747,10 @@ export class FirestoreCatalogDeduplicationStore implements CatalogDeduplicationS
     }
 
     try {
-      const groupSnap = await this.db.collectionGroup(USER_EXPANDED_ITEMS_SUBCOLLECTION).get();
+      const groupSnap = await this.db
+        .collectionGroup(USER_EXPANDED_ITEMS_SUBCOLLECTION)
+        .select(...selectFields)
+        .get();
       for (const doc of groupSnap.docs) {
         byPath.set(doc.ref.path, {
           docPath: doc.ref.path,
@@ -970,11 +984,12 @@ export async function deduplicateGlobalCatalogSkus(
   const affectedUidSet = new Set<string>();
 
   if (absorbedToWinner.size > 0) {
+    const absorbedIds = Array.from(absorbedToWinner.keys());
     const [deparaDocs, shoppingListDocs, userExpandedDocs] = await Promise.all([
       store.listDeparaReferenceDocs(),
       store.listShoppingListReferenceDocs(),
       typeof store.listUserExpandedItemReferenceDocs === 'function'
-        ? store.listUserExpandedItemReferenceDocs(params?.targetUids)
+        ? store.listUserExpandedItemReferenceDocs(params?.targetUids, absorbedIds)
         : Promise.resolve([]),
     ]);
 

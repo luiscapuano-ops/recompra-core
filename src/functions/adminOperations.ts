@@ -423,7 +423,9 @@ export const AutoClassifyPayloadSchema = z.object({
     .optional(),
   scope: z.enum(['pending', 'all']).optional().default('pending'),
   dry_run: z.boolean().optional().default(false),
-  limit: z.coerce.number().int().min(1).max(200).default(15),
+  limit: z.coerce.number().int().min(1).max(100).default(15),
+  maxItems: z.coerce.number().int().min(1).max(100).optional(),
+  max_items: z.coerce.number().int().min(1).max(100).optional(),
   offset: z.coerce.number().int().min(0).max(50000).default(0),
   use_ai_fallback: z.boolean().optional().default(true),
   skip_propagation: z.boolean().optional().default(false),
@@ -1959,11 +1961,14 @@ export function createAdminOperationsRouter(deps?: AdminOperationsRouterDeps): R
       uid,
       scope,
       dry_run: dryRun,
-      limit,
+      limit: rawLimit,
+      maxItems,
+      max_items: maxItemsSnake,
       offset,
       use_ai_fallback: useAiFallback,
       skip_propagation: skipPropagation,
     } = parsed.data;
+    const limit = maxItems ?? maxItemsSnake ?? rawLimit;
     if (source !== 'global_products_catalog' && !uid) {
       res.status(400).json({
         ok: false,
@@ -3207,8 +3212,38 @@ export function createAdminOperationsRouter(deps?: AdminOperationsRouterDeps): R
     dry_run: z.boolean().optional(),
     reverifyExisting: z.boolean().optional(),
     reverify_existing: z.boolean().optional(),
+    onlyUnmapped: z.boolean().optional(),
+    only_unmapped: z.boolean().optional(),
     batchSize: z.coerce.number().int().min(1).max(400).optional(),
     batch_size: z.coerce.number().int().min(1).max(400).optional(),
+    maxDocs: z.coerce.number().int().min(1).max(5000).optional(),
+    max_docs: z.coerce.number().int().min(1).max(5000).optional(),
+    maxItems: z.coerce.number().int().min(1).max(5000).optional(),
+    max_items: z.coerce.number().int().min(1).max(5000).optional(),
+    maxPages: z.coerce.number().int().min(1).max(20).optional(),
+    max_pages: z.coerce.number().int().min(1).max(20).optional(),
+    startAfterDocId: z
+      .string()
+      .trim()
+      .min(1)
+      .max(200)
+      .regex(SEGMENT_PATTERN, 'startAfterDocId inválido.')
+      .optional(),
+    start_after_doc_id: z
+      .string()
+      .trim()
+      .min(1)
+      .max(200)
+      .regex(SEGMENT_PATTERN, 'start_after_doc_id inválido.')
+      .optional(),
+    cursor: z
+      .string()
+      .trim()
+      .min(1)
+      .max(200)
+      .regex(SEGMENT_PATTERN, 'cursor inválido.')
+      .optional(),
+    network: z.enum(registeredNetworkSlugs).optional(),
     networks: z
       .array(z.enum(registeredNetworkSlugs))
       .min(1)
@@ -3232,15 +3267,36 @@ export function createAdminOperationsRouter(deps?: AdminOperationsRouterDeps): R
     const dryRun = parsed.data.dryRun ?? parsed.data.dry_run ?? true;
     const reverifyExisting =
       parsed.data.reverifyExisting ?? parsed.data.reverify_existing ?? false;
+    const onlyUnmapped = parsed.data.onlyUnmapped ?? parsed.data.only_unmapped ?? false;
     const batchSize = parsed.data.batchSize ?? parsed.data.batch_size ?? 400;
+    const explicitMaxDocs =
+      parsed.data.maxDocs ??
+      parsed.data.max_docs ??
+      parsed.data.maxItems ??
+      parsed.data.max_items;
+    const maxPages = parsed.data.maxPages ?? parsed.data.max_pages;
+    const effectiveMaxDocs = Math.min(
+      5000,
+      explicitMaxDocs ?? (maxPages ? maxPages * batchSize : 2000),
+    );
+    const startAfterDocId =
+      parsed.data.startAfterDocId ??
+      parsed.data.start_after_doc_id ??
+      parsed.data.cursor ??
+      null;
+    const targetNetworks =
+      parsed.data.networks ?? (parsed.data.network ? [parsed.data.network] : undefined);
 
     try {
       const result = await runStoreSkuTaxonomyBackfill(
         {
           dryRun,
           reverifyExisting,
+          onlyUnmapped,
           batchSize,
-          networks: parsed.data.networks as NonNullable<
+          maxDocs: effectiveMaxDocs,
+          startAfterDocId,
+          networks: targetNetworks as NonNullable<
             Parameters<typeof runStoreSkuTaxonomyBackfill>[0]
           >['networks'],
         },
@@ -3374,6 +3430,36 @@ export function createAdminOperationsRouter(deps?: AdminOperationsRouterDeps): R
     const batchSize = parsed.data.batchSize ?? parsed.data.batch_size ?? 400;
 
     try {
+      const enqueuedRecalcJobIds: string[] = [];
+      const useInjectedRecalculate = typeof deps?.taxonomyCascadeRecalculateUser === 'function';
+      const queuedRecalculateUser: NonNullable<
+        AdminOperationsRouterDeps['taxonomyCascadeRecalculateUser']
+      > = async (uid: string) => {
+        const queueStore = deps?.zeroTouchQueueStore ?? new FirestoreZeroTouchQueueStore();
+        const job = await queueStore.enqueueOrCoalesceJob({
+          uid,
+          triggerSource: 'manual_trigger',
+          needsCommercialEnrich: false,
+          needsDeduplication: false,
+          needsPropagation: false,
+          needsRecalculate: true,
+          debounceMs: 2_000,
+        });
+        enqueuedRecalcJobIds.push(job.id);
+        return {
+          ok: true,
+          uid,
+          purchases_scanned: 0,
+          expanded_items_rebuilt: 0,
+          expanded_items_removed: 0,
+          product_groups_recalculated: 0,
+          stale_metrics_removed: 0,
+          user_preferences_preserved: 0,
+          batches_committed: 0,
+          duration_ms: 0,
+        };
+      };
+
       const result = await runTaxonomyCascadePropagation(
         {
           dryRun,
@@ -3381,17 +3467,21 @@ export function createAdminOperationsRouter(deps?: AdminOperationsRouterDeps): R
           skipCatalogAudit,
           batchSize,
         },
-        deps?.taxonomyCascadePropagationStore || deps?.taxonomyCascadeRecalculateUser
-          ? {
-              store: deps?.taxonomyCascadePropagationStore,
-              recalculateUser: deps?.taxonomyCascadeRecalculateUser,
-            }
-          : undefined,
+        {
+          ...(deps?.taxonomyCascadePropagationStore
+            ? { store: deps.taxonomyCascadePropagationStore }
+            : {}),
+          recalculateUser: useInjectedRecalculate
+            ? deps.taxonomyCascadeRecalculateUser
+            : queuedRecalculateUser,
+        },
       );
 
       res.json({
         ok: true,
         ...result,
+        recalculate_mode: useInjectedRecalculate ? 'inline' : 'queued',
+        enqueued_recalc_job_ids: enqueuedRecalcJobIds,
       });
     } catch (error) {
       res.status(503).json({
@@ -4184,7 +4274,9 @@ export function createAdminOperationsRouter(deps?: AdminOperationsRouterDeps): R
       .regex(SEGMENT_PATTERN, 'compra_id inválido.')
       .optional(),
     only_incomplete: z.boolean().default(true),
-    limit: z.coerce.number().int().min(1).max(100).default(20),
+    limit: z.coerce.number().int().min(1).max(25).default(10),
+    maxItems: z.coerce.number().int().min(1).max(25).optional(),
+    max_items: z.coerce.number().int().min(1).max(25).optional(),
     dry_run: z.boolean().default(false),
     drain_immediate: z.boolean().optional(),
   });
@@ -4213,10 +4305,13 @@ export function createAdminOperationsRouter(deps?: AdminOperationsRouterDeps): R
       uid,
       compra_id: targetCompraId,
       only_incomplete: onlyIncomplete,
-      limit,
+      limit: rawLimit,
+      maxItems,
+      max_items: maxItemsSnake,
       dry_run: dryRun,
       drain_immediate: drainImmediateRequested,
     } = parsed.data;
+    const limit = maxItems ?? maxItemsSnake ?? rawLimit;
     const infosimplesEnvSource = deps?.infosimplesEnv ?? process.env;
     const infosimplesFetcher =
       deps?.fetchInfosimples ??

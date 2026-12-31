@@ -5614,100 +5614,55 @@ export async function migrateTaxonomyPhysicalAndQuoteMetadata(options?: {
   const syncAllBasalDays = options?.syncAllBasalDays ?? true;
   const nowIso = options?.nowIso ?? new Date().toISOString();
 
-  const [taxSnap, catalogSnap, priceCacheSnap] = await Promise.all([
+  const [taxSnap, catalogSnap, summarySnap] = await Promise.all([
     db.collection(PRODUCT_TAXONOMY_COLLECTION).get(),
     db.collection(GLOBAL_CATALOG_COLLECTION).get(),
     db
-      .collection('store_sku_index')
-      .where('in_stock', '==', true)
-      .select(
-        'price',
-        'effective_price',
-        'regular_price',
-        'preco',
-        'gtin',
-        'ean',
-        'product_id',
-        'catalog_id',
-        'mapped_product_type_key',
-        'product_type_key',
-        'is_bundle',
-        'store_product_name',
-        'measurement_unit',
-        'unit_multiplier',
-      )
+      .collection(STORE_SKU_PRICE_QUARTILES_SUMMARY_COLLECTION)
+      .doc(STORE_SKU_PRICE_QUARTILES_SUMMARY_DOC_ID)
       .get()
       .catch(() => null),
   ]);
 
-  // Indexa preços observados em `store_sku_index` por EAN/GTIN, product_id e product_type_key
-  const pricesByEan = new Map<string, number[]>();
-  const pricesByProductId = new Map<string, number[]>();
-  const rawPricesByKey = new Map<string, number[]>();
-
-  const pushMapPrice = (map: Map<string, number[]>, rawKey: string, price: number | null) => {
-    const key = rawKey.trim().toLowerCase();
-    if (!key || price === null || price <= 0.25) return;
-    const arr = map.get(key) ?? [];
-    arr.push(price);
-    map.set(key, arr);
-  };
-
-  const cacheOffersByKey = new Map<
-    string,
-    Array<{ doc: Record<string, unknown>; price: number }>
-  >();
-
-  if (priceCacheSnap) {
-    for (const doc of priceCacheSnap.docs) {
-      const data = (doc.data() as Record<string, unknown> | undefined) ?? {};
-      if (data.is_bundle === true || isMultiProductBundle(data)) {
-        continue;
-      }
-      const flatPrice =
-        sanitizePositivePrice(data.price) ??
-        sanitizePositivePrice(data.effective_price) ??
-        sanitizePositivePrice(data.regular_price) ??
-        sanitizePositivePrice(data.preco);
-      const gtin = readStr(data, ['gtin', 'ean']);
-      const pid = readStr(data, ['product_id', 'catalog_id']);
-      const ptk = readStr(data, ['mapped_product_type_key', 'product_type_key']).toLowerCase();
-
-      if (flatPrice !== null) {
-        if (gtin) pushMapPrice(pricesByEan, gtin, flatPrice);
-        if (pid) pushMapPrice(pricesByProductId, pid, flatPrice);
-        if (ptk) {
-          pushMapPrice(rawPricesByKey, ptk, flatPrice);
-          const list = cacheOffersByKey.get(ptk) ?? [];
-          list.push({ doc: data, price: flatPrice });
-          cacheOffersByKey.set(ptk, list);
-        }
-      }
-
-      for (const legacyField of ['mambo', 'paoDeAcucar', 'stMarche', 'naturalDaTerra']) {
-        const nested = data[legacyField];
-        if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
-          const rec = nested as Record<string, unknown>;
-          if (isMultiProductBundle(rec)) continue;
-          const nestedPrice =
-            sanitizePositivePrice(rec.preco) ??
-            sanitizePositivePrice(rec.effective_price) ??
-            sanitizePositivePrice(rec.price);
-          if (nestedPrice !== null) {
-            if (gtin) pushMapPrice(pricesByEan, gtin, nestedPrice);
-            if (/^\d{8,14}$/.test(doc.id)) pushMapPrice(pricesByEan, doc.id, nestedPrice);
-            if (pid) pushMapPrice(pricesByProductId, pid, nestedPrice);
-            if (ptk) {
-              pushMapPrice(rawPricesByKey, ptk, nestedPrice);
-              const list = cacheOffersByKey.get(ptk) ?? [];
-              list.push({ doc: { ...data, ...rec }, price: nestedPrice });
-              cacheOffersByKey.set(ptk, list);
-            }
-          }
-        }
+  // Carrega quartis pré-calculados de `config/store_sku_price_quartiles_summary` (1 leitura em vez de full scan em `store_sku_index`)
+  const summaryQuartilesByKey = new Map<string, TaxonomyPriceQuartiles>();
+  if (summarySnap?.exists) {
+    const summaryData = (summarySnap.data() as Record<string, unknown> | undefined) ?? {};
+    const rawMap =
+      summaryData.by_taxonomy_key &&
+      typeof summaryData.by_taxonomy_key === 'object' &&
+      !Array.isArray(summaryData.by_taxonomy_key)
+        ? (summaryData.by_taxonomy_key as Record<string, unknown>)
+        : null;
+    if (rawMap) {
+      for (const [rawKey, rawVal] of Object.entries(rawMap)) {
+        if (!rawVal || typeof rawVal !== 'object' || Array.isArray(rawVal)) continue;
+        const rec = rawVal as Record<string, unknown>;
+        const p25 =
+          typeof rec.p25_price === 'number' && Number.isFinite(rec.p25_price)
+            ? rec.p25_price
+            : null;
+        const median =
+          typeof rec.reference_price_median === 'number' &&
+          Number.isFinite(rec.reference_price_median)
+            ? rec.reference_price_median
+            : null;
+        const p75 =
+          typeof rec.p75_price === 'number' && Number.isFinite(rec.p75_price)
+            ? rec.p75_price
+            : null;
+        if (p25 === null && median === null && p75 === null) continue;
+        summaryQuartilesByKey.set(rawKey.trim().toLowerCase(), {
+          p25_price: p25,
+          reference_price_median: median,
+          p75_price: p75,
+        });
       }
     }
   }
+
+  const hasSummaryDoc = summaryQuartilesByKey.size > 0;
+  const PER_KEY_STORE_SKU_FALLBACK_LIMIT = 60;
 
   // Agrupa SKUs unitários elegíveis (`ready`, em escopo e não-bundle) de `global_products_catalog` por `product_type_key`
   const skusByKey = new Map<string, Array<Record<string, unknown> & { id: string }>>();
@@ -5785,43 +5740,71 @@ export async function migrateTaxonomyPhysicalAndQuoteMetadata(options?: {
       const scaleFactor = resolveTaxonomyReferencePriceScaleFactor(sku, spec);
       if (scaleFactor === null) continue;
 
-      const ean = readStr(sku, ['ean', 'gtin']);
-      const skuPrices: number[] = [
-        ...(ean ? (pricesByEan.get(ean.toLowerCase()) ?? []) : []),
-        ...(pricesByProductId.get(sku.id.toLowerCase()) ?? []),
-      ];
-      if (skuPrices.length === 0) {
-        const fallbackSkuPrice =
-          sanitizePositivePrice(sku.ultimo_preco_unitario_liquido) ??
-          sanitizePositivePrice(sku.reference_price) ??
-          sanitizePositivePrice(sku.preco_medio) ??
-          sanitizePositivePrice(sku.ultimo_preco) ??
-          sanitizePositivePrice(sku.average_price) ??
-          sanitizePositivePrice(sku.valor_unitario);
-        if (fallbackSkuPrice !== null) skuPrices.push(fallbackSkuPrice);
-      }
-      if (skuPrices.length === 0) continue;
+      const fallbackSkuPrice =
+        sanitizePositivePrice(sku.ultimo_preco_unitario_liquido) ??
+        sanitizePositivePrice(sku.reference_price) ??
+        sanitizePositivePrice(sku.preco_medio) ??
+        sanitizePositivePrice(sku.ultimo_preco) ??
+        sanitizePositivePrice(sku.average_price) ??
+        sanitizePositivePrice(sku.valor_unitario);
+      if (fallbackSkuPrice === null) continue;
 
-      for (const p of skuPrices) {
-        const scaled = Math.round(p * scaleFactor * 100) / 100;
-        if (scaled >= 0.5 && scaled <= 2500) {
-          normalizedPriceSamples.push(scaled);
+      const scaled = Math.round(fallbackSkuPrice * scaleFactor * 100) / 100;
+      if (scaled >= 0.5 && scaled <= 2500) {
+        normalizedPriceSamples.push(scaled);
+      }
+    }
+
+    let quartiles = computePriceQuartilesFromSamples(normalizedPriceSamples);
+
+    // Fallback 1: resumo pré-calculado `config/store_sku_price_quartiles_summary` (0 leituras extras)
+    if (quartiles.reference_price_median === null) {
+      const summaryHit = summaryQuartilesByKey.get(keyLower);
+      if (summaryHit) {
+        quartiles = summaryHit;
+      }
+    }
+
+    // Fallback 2 (somente quando o doc de resumo não existe): consulta paginada/limitada
+    // por índice composto `mapped_product_type_key + in_stock` com `.select(...)` e `.limit(...)`
+    if (quartiles.reference_price_median === null && !hasSummaryDoc && keyLower) {
+      const keySnap = await db
+        .collection(STORE_SKU_INDEX_COLLECTION_NAME)
+        .where('mapped_product_type_key', '==', keyLower)
+        .where('in_stock', '==', true)
+        .select(
+          'price',
+          'regular_price',
+          'is_bundle',
+          'store_product_name',
+          'measurement_unit',
+          'unit_multiplier',
+        )
+        .limit(PER_KEY_STORE_SKU_FALLBACK_LIMIT)
+        .get()
+        .catch(() => null);
+
+      if (keySnap) {
+        const keySamples: number[] = [];
+        for (const skuDoc of keySnap.docs) {
+          const data = (skuDoc.data() as Record<string, unknown> | undefined) ?? {};
+          if (data.is_bundle === true || isMultiProductBundle(data)) continue;
+          const flatPrice =
+            sanitizePositivePrice(data.price) ?? sanitizePositivePrice(data.regular_price);
+          if (flatPrice === null || flatPrice <= 0.25) continue;
+          const scaleFactor = resolveTaxonomyReferencePriceScaleFactor(data, spec);
+          if (scaleFactor === null) continue;
+          const scaled = Math.round(flatPrice * scaleFactor * 100) / 100;
+          if (scaled >= 0.5 && scaled <= 2500) {
+            keySamples.push(scaled);
+          }
+        }
+        if (keySamples.length > 0) {
+          quartiles = computePriceQuartilesFromSamples(keySamples);
         }
       }
     }
 
-    if (normalizedPriceSamples.length === 0) {
-      for (const offerEntry of cacheOffersByKey.get(keyLower) ?? []) {
-        const scaleFactor = resolveTaxonomyReferencePriceScaleFactor(offerEntry.doc, spec);
-        if (scaleFactor === null) continue;
-        const scaled = Math.round(offerEntry.price * scaleFactor * 100) / 100;
-        if (scaled >= 0.5 && scaled <= 2500) {
-          normalizedPriceSamples.push(scaled);
-        }
-      }
-    }
-
-    const quartiles = computePriceQuartilesFromSamples(normalizedPriceSamples);
     if (quartiles.reference_price_median !== null) {
       nodesWithReferencePrice += 1;
     }

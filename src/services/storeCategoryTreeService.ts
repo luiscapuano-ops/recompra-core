@@ -771,16 +771,17 @@ export class FirestoreInternalStorePathsReader implements InternalStorePathsRead
   async readInternalPathsByNetwork(
     providers: ReadonlyArray<StoreCategoryProvider>,
   ): Promise<Record<string, string[]>> {
-    const [catalogSnap, skuIndexSnap] = await Promise.all([
+    const [catalogSnap, treesSnap] = await Promise.all([
       this.db
         .collection(GLOBAL_PRODUCTS_CATALOG_COLLECTION)
+        .select('gpc', 'gpc_description', 'gpc_label', 'source', 'last_source', 'supermercado')
         .limit(1200)
         .get()
         .catch(() => null),
       this.db
-        .collection('store_sku_index')
-        .select('network', 'store_category_path')
-        .limit(3000)
+        .collection(STORE_CATEGORY_TREES_COLLECTION)
+        .select('rede_slug', 'paths')
+        .limit(50)
         .get()
         .catch(() => null),
     ]);
@@ -789,18 +790,28 @@ export class FirestoreInternalStorePathsReader implements InternalStorePathsRead
       id: doc.id,
       ...((doc.data() as Record<string, unknown> | undefined) ?? {}),
     }));
-    const skuIndexAsCacheDocs = (skuIndexSnap?.docs ?? []).map((doc) => {
+    const treePathDocs: Array<Record<string, unknown>> = [];
+    for (const doc of treesSnap?.docs ?? []) {
       const data = (doc.data() as Record<string, unknown> | undefined) ?? {};
-      return {
-        id: doc.id,
-        ...data,
-        rede_slug: typeof data.network === 'string' ? data.network : undefined,
-      };
-    });
+      const slug =
+        typeof data.rede_slug === 'string' && data.rede_slug.trim()
+          ? data.rede_slug.trim().toLowerCase()
+          : doc.id.trim().toLowerCase();
+      const paths = Array.isArray(data.paths)
+        ? data.paths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+        : [];
+      for (const path of paths) {
+        treePathDocs.push({
+          id: doc.id,
+          rede_slug: slug,
+          store_category_path: path,
+        });
+      }
+    }
 
     return extractInternalPathsFromCatalogAndCache({
       catalogDocs,
-      cacheDocs: skuIndexAsCacheDocs,
+      cacheDocs: treePathDocs,
       deparaDocs: [],
       providers,
     });

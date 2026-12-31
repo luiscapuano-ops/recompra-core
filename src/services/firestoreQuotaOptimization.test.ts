@@ -19,14 +19,37 @@ import {
   invalidateDiscoveryGraphCaches,
   listActiveStockTaxonomySummary,
 } from './discoveryGraphService.ts';
+import express from 'express';
+import type { AddressInfo } from 'node:net';
 import {
   STORE_SKU_PRICE_QUARTILES_SUMMARY_COLLECTION,
   STORE_SKU_PRICE_QUARTILES_SUMMARY_DOC_ID,
   invalidateCommercialRulesCache,
   loadFirestoreStoreSkuPriceQuartilesByTaxonomyKey,
+  migrateTaxonomyPhysicalAndQuoteMetadata,
 } from './taxonomyCommercialEnricher.ts';
-import { queryIndexedCountsForNetworkFromFirestore } from '../functions/eanOracleAndIndexRoutes.ts';
+import {
+  createAdminEanOracleAndIndexRouter,
+  queryIndexedCountsForNetworkFromFirestore,
+} from '../functions/eanOracleAndIndexRoutes.ts';
 import { renderAdminDiagnosticMarkdown } from './adminDiagnosticsExportService.ts';
+import { FirestorePriceBenchmarksStore } from './priceBenchmarksService.ts';
+import { FirestoreCatalogCommercialEnricherStore } from './catalogCommercialEnricher.ts';
+import {
+  FirestoreInternalStorePathsReader,
+  getRegisteredStoreCategoryProviders,
+} from './storeCategoryTreeService.ts';
+import { FirestoreCatalogDeduplicationStore } from './catalogDeduplicationService.ts';
+import {
+  FirestoreRecalculateUserStore,
+  clearRecalculateSharedReadCache,
+} from '../functions/recalculateUser.ts';
+import {
+  createAdminOperationsRouter,
+  type AdminOperationsAdapter,
+} from '../functions/adminOperations.ts';
+import { InMemoryTaxonomyCascadePropagationStore } from './taxonomyCascadePropagationService.ts';
+import { InMemoryZeroTouchQueueStore } from './zeroTouchQueueService.ts';
 
 function makeSkuRecord(overrides: Partial<StoreSkuIndexRecord> = {}): StoreSkuIndexRecord {
   return {
@@ -583,4 +606,410 @@ test('Frente 1 (Padrão 3): listActiveStockTaxonomySummary e loadFirestoreStoreS
   });
   assert.equal(quartiles.get('azeites_e_oleos__azeite_de_oliva')?.reference_price_median, 39.9);
   assert.equal(storeSkuScanCalls, 0);
+});
+
+test('Onda 3: migrateTaxonomyPhysicalAndQuoteMetadata lê config/store_sku_price_quartiles_summary sem varrer store_sku_index', async () => {
+  let storeSkuQueried = false;
+  const mockDb = {
+    collection: (name: string) => {
+      if (name === 'product_taxonomy') {
+        return {
+          get: async () => ({
+            docs: [
+              {
+                id: 'azeites_e_oleos__azeite_de_oliva',
+                ref: { id: 'azeites_e_oleos__azeite_de_oliva' },
+                data: () => ({
+                  product_type_key: 'azeites_e_oleos__azeite_de_oliva',
+                  produto_generico: 'Azeite de Oliva',
+                  categoria_macro: 'Mercearia',
+                  subcategoria: 'Óleos e Azeites',
+                  active: true,
+                }),
+              },
+            ],
+          }),
+        };
+      }
+      if (name === 'global_products_catalog') {
+        return {
+          get: async () => ({ docs: [] }),
+        };
+      }
+      if (name === STORE_SKU_PRICE_QUARTILES_SUMMARY_COLLECTION) {
+        return {
+          doc: (id: string) => ({
+            get: async () => ({
+              exists: id === STORE_SKU_PRICE_QUARTILES_SUMMARY_DOC_ID,
+              data: () => ({
+                by_taxonomy_key: {
+                  azeites_e_oleos__azeite_de_oliva: {
+                    p25_price: 29.9,
+                    reference_price_median: 39.9,
+                    p75_price: 49.9,
+                  },
+                },
+              }),
+            }),
+          }),
+        };
+      }
+      if (name === 'store_sku_index') {
+        storeSkuQueried = true;
+        throw new Error('Não deve varrer store_sku_index quando o resumo de quartis existe');
+      }
+      return { get: async () => ({ docs: [] }) };
+    },
+    batch: () => ({
+      set: () => undefined,
+      commit: async () => undefined,
+    }),
+  } as unknown as Firestore;
+
+  const res = await migrateTaxonomyPhysicalAndQuoteMetadata({ db: mockDb, dryRun: true });
+  assert.equal(storeSkuQueried, false);
+  assert.equal(res.nodes_with_reference_price, 1);
+  assert.equal(res.sample_updated_nodes[0]?.reference_price_median, 39.9);
+});
+
+test('Onda 3: priceBenchmarks, catalogCommercialEnricher, storeCategoryTree e catalogDeduplication usam índices compostos, .select() e short-circuit', async () => {
+  // 1) FirestorePriceBenchmarksStore: filtro por productTypeKeys + select em compras
+  const priceWheres: Array<[string, string, unknown]> = [];
+  let priceSelect: string[] = [];
+  let priceLimit: number | null = null;
+  let comprasSelect: string[] = [];
+
+  const priceDb = {
+    collection: (name: string) => {
+      if (name === 'store_sku_index') {
+        const q = {
+          where(f: string, op: string, v: unknown) {
+            priceWheres.push([f, op, v]);
+            return q;
+          },
+          select(...fields: string[]) {
+            priceSelect = fields;
+            return q;
+          },
+          limit(n: number) {
+            priceLimit = n;
+            return q;
+          },
+          async get() {
+            return {
+              docs: [
+                {
+                  id: 'stmarche__1',
+                  data: () => ({
+                    network: 'stmarche',
+                    store_product_name: 'Café Torrado 500g',
+                    mapped_product_type_key: 'cafes__cafe_moido',
+                    price: 22.9,
+                    in_stock: true,
+                  }),
+                },
+              ],
+            };
+          },
+        };
+        return q;
+      }
+      return {
+        select(...fields: string[]) {
+          if (name.endsWith('/compras')) comprasSelect = fields;
+          return {
+            limit: () => ({
+              get: async () => ({ docs: [] }),
+            }),
+          };
+        },
+      };
+    },
+  } as unknown as Firestore;
+
+  const pbStore = new FirestorePriceBenchmarksStore(priceDb);
+  const marketDocs = await pbStore.listMarketPriceCache(200, {
+    productTypeKeys: ['cafes__cafe_moido'],
+  });
+  assert.equal(marketDocs.length, 1);
+  assert.deepEqual(priceWheres, [
+    ['mapped_product_type_key', 'in', ['cafes__cafe_moido']],
+    ['in_stock', '==', true],
+  ]);
+  assert.ok(priceSelect.includes('mapped_product_type_key'));
+  assert.equal(priceLimit, 200);
+
+  await pbStore.listUserPurchases({ uid: 'u1' });
+  assert.ok(comprasSelect.includes('itens'));
+  assert.ok(comprasSelect.includes('supermercado'));
+
+  // 2) FirestoreCatalogCommercialEnricherStore.lookupStoreEanIndexByEans: .select() + todas redes ativas (ex: stmarche)
+  let enricherSelect: string[] = [];
+  const enricherDb = {
+    collection: () => ({
+      where: () => ({
+        select: (...fields: string[]) => {
+          enricherSelect = fields;
+          return {
+            get: async () => ({
+              docs: [
+                {
+                  id: 'stmarche__55',
+                  data: () => ({
+                    network: 'stmarche',
+                    gtin: '7891000100103',
+                    store_sku_id: '55',
+                    product_id: 'P55',
+                    store_product_name: 'Leite Integral 1L',
+                    updated_at: '2026-12-30T00:00:00.000Z',
+                  }),
+                },
+              ],
+            }),
+          };
+        },
+      }),
+    }),
+  } as unknown as Firestore;
+  const enricherStore = new FirestoreCatalogCommercialEnricherStore(enricherDb);
+  const hits = await enricherStore.lookupStoreEanIndexByEans(['7891000100103']);
+  assert.deepEqual(enricherSelect, [
+    'network',
+    'gtin',
+    'ean',
+    'store_sku_id',
+    'product_id',
+    'store_product_name',
+    'updated_at',
+  ]);
+  assert.equal(hits.get('7891000100103')?.stmarche?.store_sku_id, '55');
+
+  // 3) FirestoreInternalStorePathsReader: não consulta store_sku_index; usa store_category_trees + global_products_catalog
+  let treeReaderTouchedStoreSku = false;
+  const treeDb = {
+    collection: (name: string) => {
+      if (name === 'store_sku_index') {
+        treeReaderTouchedStoreSku = true;
+        throw new Error('Não deve ler store_sku_index sem filtro');
+      }
+      if (name === 'store_category_trees') {
+        return {
+          select: () => ({
+            limit: () => ({
+              get: async () => ({
+                docs: [
+                  {
+                    id: 'mambo',
+                    data: () => ({
+                      rede_slug: 'mambo',
+                      paths: ['Mercearia > Azeites'],
+                    }),
+                  },
+                ],
+              }),
+            }),
+          }),
+        };
+      }
+      return {
+        select: () => ({
+          limit: () => ({
+            get: async () => ({ docs: [] }),
+          }),
+        }),
+      };
+    },
+  } as unknown as Firestore;
+  const treeReader = new FirestoreInternalStorePathsReader(treeDb);
+  const internalPaths = await treeReader.readInternalPathsByNetwork(
+    getRegisteredStoreCategoryProviders(),
+  );
+  assert.equal(treeReaderTouchedStoreSku, false);
+  assert.ok(internalPaths.mambo?.some((p) => p.includes('Azeites')));
+
+  // 4) FirestoreCatalogDeduplicationStore: short-circuit sem absorvidos + .select() em itens_expandidos
+  let dedupGroupCalled = 0;
+  let dedupSelect: string[] = [];
+  const dedupDb = {
+    collectionGroup: () => ({
+      select: (...fields: string[]) => {
+        dedupSelect = fields;
+        return {
+          get: async () => {
+            dedupGroupCalled += 1;
+            return { docs: [] };
+          },
+        };
+      },
+    }),
+  } as unknown as Firestore;
+  const dedupStore = new FirestoreCatalogDeduplicationStore(dedupDb);
+  const emptyShortCircuit = await dedupStore.listUserExpandedItemReferenceDocs(undefined, []);
+  assert.deepEqual(emptyShortCircuit, []);
+  assert.equal(dedupGroupCalled, 0);
+
+  await dedupStore.listUserExpandedItemReferenceDocs(undefined, ['absorbed_1']);
+  assert.equal(dedupGroupCalled, 1);
+  assert.ok(dedupSelect.includes('catalog_id'));
+  assert.ok(dedupSelect.includes('global_product_id'));
+});
+
+test('Onda 3: FirestoreRecalculateUserStore aplica cache TTL em memória para global_products_catalog e product_taxonomy', async () => {
+  let nowMs = 1_000_000;
+  let catalogReads = 0;
+  let taxonomyReads = 0;
+  const mockDb = {
+    collection: (name: string) => ({
+      get: async () => {
+        if (name === 'global_products_catalog') {
+          catalogReads += 1;
+          return { docs: [{ id: 'c1', data: () => ({ descricao: 'Café' }) }] };
+        }
+        if (name === 'product_taxonomy') {
+          taxonomyReads += 1;
+          return { docs: [{ id: 'cafes__cafe_moido', data: () => ({ active: true }) }] };
+        }
+        return { docs: [] };
+      },
+    }),
+  } as unknown as Firestore;
+
+  clearRecalculateSharedReadCache(mockDb);
+  const storeA = new FirestoreRecalculateUserStore(mockDb, {
+    sharedReadCacheTtlMs: 90_000,
+    nowFn: () => nowMs,
+  });
+  const storeB = new FirestoreRecalculateUserStore(mockDb, {
+    sharedReadCacheTtlMs: 90_000,
+    nowFn: () => nowMs,
+  });
+
+  await storeA.listGlobalCatalog();
+  await storeB.listGlobalCatalog();
+  await storeA.listProductTaxonomy();
+  await storeB.listProductTaxonomy();
+  assert.equal(catalogReads, 1);
+  assert.equal(taxonomyReads, 1);
+
+  // Após expirar TTL (> 90s), recarrega normalmente
+  nowMs += 91_000;
+  await storeB.listGlobalCatalog();
+  await storeB.listProductTaxonomy();
+  assert.equal(catalogReads, 2);
+  assert.equal(taxonomyReads, 2);
+});
+
+test('Onda 3 (Anti-504): POST /store-ean-index/sync exige 1 rede por chamada e POST /propagate-taxonomy-to-users enfileira recálculo', async () => {
+  // 1) POST /api/admin/store-ean-index/sync rejeita omissão ou múltiplas redes com 400 SINGLE_NETWORK_REQUIRED
+  const syncApp = express();
+  syncApp.use(express.json());
+  syncApp.use(
+    '/api/admin',
+    createAdminEanOracleAndIndexRouter({
+      apiToken: 'onda3-sync-token',
+      listAdminUsers: async () => [{ email: 'admin@recompra.app', role: 'super_admin', active: true }],
+    }),
+  );
+  const syncServer = await new Promise<import('node:http').Server>((resolve) => {
+    const s = syncApp.listen(0, () => resolve(s));
+  });
+  try {
+    const { port } = syncServer.address() as AddressInfo;
+    const base = `http://127.0.0.1:${port}/api/admin/store-ean-index/sync`;
+    const headers = {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer onda3-sync-token',
+      'x-admin-email': 'admin@recompra.app',
+    };
+
+    const omittedRes = await fetch(base, { method: 'POST', headers, body: JSON.stringify({}) });
+    assert.equal(omittedRes.status, 400);
+    const omittedBody = (await omittedRes.json()) as { error?: { code?: string } };
+    assert.equal(omittedBody.error?.code, 'SINGLE_NETWORK_REQUIRED');
+
+    const multiRes = await fetch(base, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ networks: ['mambo', 'stmarche'] }),
+    });
+    assert.equal(multiRes.status, 400);
+    const multiBody = (await multiRes.json()) as { error?: { code?: string } };
+    assert.equal(multiBody.error?.code, 'SINGLE_NETWORK_REQUIRED');
+  } finally {
+    await new Promise<void>((resolve) => syncServer.close(() => resolve()));
+  }
+
+  // 2) POST /api/admin/propagate-taxonomy-to-users enfileira recálculo no zeroTouchQueueStore (modo 'queued')
+  const cascadeStore = new InMemoryTaxonomyCascadePropagationStore({
+    taxonomyDocs: [
+      {
+        id: 'carnes_bovinas__picanha',
+        product_type_key: 'carnes_bovinas__picanha',
+        active: true,
+        produto_generico: 'Picanha Bovina',
+        categoria_macro: 'Carnes',
+        subcategoria: 'Bovinos',
+        keywords: ['picanha'],
+      },
+      {
+        id: 'carnes_bovinas__cortes_churrasco',
+        product_type_key: 'carnes_bovinas__cortes_churrasco',
+        active: false,
+        replaced_by_keys: ['carnes_bovinas__picanha'],
+      },
+    ],
+    catalogDocs: {},
+    users: {
+      uid_queued_1: {
+        subcollections: {
+          itens_expandidos: {
+            e1: {
+              clean_display_name: 'Picanha Bovina 1kg',
+              product_type_key: 'carnes_bovinas__cortes_churrasco',
+            },
+          },
+        },
+      },
+    },
+  });
+  const queueStore = new InMemoryZeroTouchQueueStore();
+  const adminApp = express();
+  adminApp.use(express.json());
+  adminApp.use(
+    '/api/admin',
+    createAdminOperationsRouter({
+      apiToken: 'onda3-admin-token',
+      adapter: {} as AdminOperationsAdapter,
+      taxonomyCascadePropagationStore: cascadeStore,
+      zeroTouchQueueStore: queueStore,
+    }),
+  );
+  const adminServer = await new Promise<import('node:http').Server>((resolve) => {
+    const s = adminApp.listen(0, () => resolve(s));
+  });
+  try {
+    const { port } = adminServer.address() as AddressInfo;
+    const res = await fetch(
+      `http://127.0.0.1:${port}/api/admin/propagate-taxonomy-to-users`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer onda3-admin-token',
+        },
+        body: JSON.stringify({ dryRun: false, skipCatalogAudit: true }),
+      },
+    );
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as {
+      ok: boolean;
+      recalculate_mode: string;
+      enqueued_recalc_job_ids: string[];
+    };
+    assert.equal(body.ok, true);
+    assert.equal(body.recalculate_mode, 'queued');
+    assert.equal(body.enqueued_recalc_job_ids.length, 1);
+  } finally {
+    await new Promise<void>((resolve) => adminServer.close(() => resolve()));
+  }
 });
