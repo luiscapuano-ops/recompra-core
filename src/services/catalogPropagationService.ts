@@ -269,14 +269,13 @@ export function computeRecurrenceAndPredictionForGroup(params: {
       (motor3.agoraNaoConsecutiveVotes ?? 0) >= 3);
 
   // Exige estritamente >= 2 DATAS distintas (nunca 2 linhas no mesmo dia) quando não há preferência explícita;
-  // itens apenas na janela passiva (> 13 meses) ou cujos únicos intervalos foram pausas de hábito entram em Ocasional salvo opt-in explícito.
-  const allIntervalsWereHabitPauses =
-    motor3.habitPauseDetected && motor3.cycleCalculationMode === 'category_prior';
+  // itens apenas na janela passiva (> 13 meses) entram em Ocasional salvo opt-in explícito.
+  // Intervalos descartados como hiato/duplicado pela regra única preservam o ciclo basal sem zerar `ciclo_medio_dias`.
   const isRecurring = demotedByFeedbackOrSilence
     ? false
     : explicitPref !== undefined
       ? explicitPref
-      : distinctDatesCount >= 2 && !motor3.isPassiveWindowOnly && !allIntervalsWereHabitPauses;
+      : distinctDatesCount >= 2 && !motor3.isPassiveWindowOnly;
 
   const motor3Meta = {
     repurchase_probability: motor3.repurchaseProbability,

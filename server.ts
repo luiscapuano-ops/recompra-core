@@ -35,6 +35,7 @@ import {
 } from './src/functions/nfInboxRoutes.ts';
 import { createAdminIntegrationsHealthRouter } from './src/functions/integrationsHealthRoutes.ts';
 import { createAdminUserAppMirrorRouter } from './src/functions/userAppMirrorRoutes.ts';
+import { createAdminUserFlagsRouter } from './src/functions/adminUserFlagsRoutes.ts';
 import {
   createAdminPromptRegistryRouter,
   createPublicActivePromptsRouter,
@@ -328,6 +329,7 @@ async function createServer(): Promise<void> {
   app.use('/api/admin', createAdminNfInboxRouter());
   app.use('/api/admin', createAdminIntegrationsHealthRouter());
   app.use('/api/admin', createAdminUserAppMirrorRouter());
+  app.use('/api/admin', createAdminUserFlagsRouter());
   app.use('/api/admin', createAdminPromptRegistryRouter());
   app.use('/api/admin', createAdminMarketingInsightsRouter());
   app.use('/api/admin', createAdminPredictionAccuracyRouter());

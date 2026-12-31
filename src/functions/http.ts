@@ -984,30 +984,9 @@ export function createUserSignalHandler(deps?: HttpHandlerDeps) {
         feedbackPersisted = true;
       }
 
-      if (hasValidCanonicalKey && event === 'feedback_recorded' && feedback_action === 'quero_comprar') {
-        await upsertPref({
-          uid,
-          productTypeKey: normalizedSignalKey,
-          patch: {
-            product_type_key: normalizedSignalKey,
-            itemKey: normalizedSignalKey,
-            excludedFromHouse: false,
-            ignorar_reposicao: false,
-            isSpot: false,
-            is_spot: false,
-            isRecurring: true,
-            is_recurring: true,
-            agora_nao_consecutive_votes: 0,
-            snoozed_until: null,
-            reactivated_by_feedback: 'quero_comprar',
-            reactivated_at: nowIso,
-            updatedAt: nowIso,
-            updated_at: nowIso,
-          },
-        });
-        preferenceUpserted = true;
-        reactivatedByQueroComprar = true;
-      } else if (
+      // `quero_comprar` é estritamente um override efêmero de lista ativa:
+      // persiste em `feedback_history`, sem alterar `is_recurring`, `is_spot` nem `custom_cycle_days` em `item_preferences`.
+      if (
         hasValidCanonicalKey &&
         (event === 'item_preference_updated' || event === 'item_recategorized') &&
         preference

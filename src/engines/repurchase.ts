@@ -70,8 +70,10 @@ export const AGORA_NAO_SNOOZE_MIN_DAYS = 5;
 export const AGORA_NAO_SNOOZE_MAX_DAYS = 30;
 export const AGORA_NAO_STEP2_CYCLE_MULTIPLIER = 1.0;
 export const AGORA_NAO_MAX_CYCLE_MULTIPLIER = 2.0;
-export const QUERO_COMPRAR_EARLY_CYCLE_RATIO = 0.75;
-export const QUERO_COMPRAR_EARLY_EWMA_WEIGHT = 0.25;
+/** Regra única EMA de ciclo (2ª NF em diante): ignora < 3d (duplicada) e > 2.5x ciclo (hiato). */
+export const CYCLE_EMA_ALPHA = 0.4;
+export const CYCLE_EMA_MIN_INTERVAL_DAYS = 3;
+export const CYCLE_EMA_MAX_GAP_MULTIPLIER = 2.5;
 /** Janela temporal máxima (em dias) para calibração por feedbacks históricos. */
 export const FEEDBACK_EWMA_WINDOW_DAYS = 180;
 /** Limites conceituais da janela proporcional de `soon` (`clamp(round(ciclo * 0.2), 2, 7)`). */
@@ -582,7 +584,8 @@ export function evaluateUrgencyStatus(
     return 'not_needed';
   }
 
-  if (manualFeedback === 'quero_comprar' || manualFeedback === 'acabou_antes') {
+  // `quero_comprar` é 100% desacoplado do motor de ciclo/urgência (override apenas de lista ativa).
+  if (manualFeedback === 'acabou_antes') {
     if (hasSubsequentPurchase || daysUntilNext > BUY_NOW_MANUAL_EXPIRATION_DAYS) {
       return 'not_needed';
     }
@@ -688,15 +691,18 @@ export function evaluateBuyNowOverdueDecay(params: {
 
   // 2. Modo diferenciado por histórico de compras (`purchaseCount` explícito)
   if (typeof params.purchaseCount === 'number' && Number.isFinite(params.purchaseCount)) {
-    // 2a. Itens de compra única (`purchase_count <= 1`)
+    // 2a. Itens de compra única (`purchase_count <= 1`):
+    // 1 NF não gera intervalo real; se o tempo decorrido ultrapassar 2.5x o ciclo basal (ou 120d de atraso),
+    // decai imediatamente para `inactive` (eliminando atrasos negativos extremos como -217d / -1217d).
     if (params.purchaseCount <= 1) {
-      const cycleThresholdDays = Math.round(safeCycle * ABANDONMENT_SINGLE_INACTIVE_CYCLE_MULT);
+      const cycleThresholdDays = Math.round(safeCycle * CYCLE_EMA_MAX_GAP_MULTIPLIER);
       const decayThresholdDays = Math.min(
         BUY_NOW_DECAY_MAX_OVERDUE_DAYS,
-        Math.max(ABANDONMENT_SINGLE_MIN_DAYS_SINCE_LAST - safeCycle, cycleThresholdDays),
+        Math.max(1, cycleThresholdDays),
       );
 
       if (
+        effectiveDaysSinceLast > cycleThresholdDays ||
         (overdueCyclesRaw > ABANDONMENT_SINGLE_INACTIVE_CYCLE_MULT &&
           effectiveDaysSinceLast >= ABANDONMENT_SINGLE_MIN_DAYS_SINCE_LAST) ||
         overdueDays > BUY_NOW_DECAY_MAX_OVERDUE_DAYS
@@ -709,7 +715,7 @@ export function evaluateBuyNowOverdueDecay(params: {
           decayThresholdDays,
           probabilityDecayMultiplier: 0,
           probabilityCeiling: ABANDONMENT_EXTREME_MAX_PROBABILITY,
-          reason: `Item de compra única sem recompra há ${effectiveDaysSinceLast}d (${overdueCycles.toFixed(1)}x ciclo de ${safeCycle}d) — rebaixado por abandono para inativo.`,
+          reason: `Item de compra única sem recompra há ${effectiveDaysSinceLast}d (> ${CYCLE_EMA_MAX_GAP_MULTIPLIER}x ciclo basal de ${safeCycle}d) — rebaixado para inativo.`,
         };
       }
 
@@ -3821,6 +3827,88 @@ function readNormalizedPointQuantity(
   return Math.max(0.01, pt.totalQuantity);
 }
 
+export interface SequentialEmaCycleInput {
+  datesAsc: ReadonlyArray<string>;
+  basalCycleDays: number;
+  minCycleDays?: number;
+  maxCycleDays?: number;
+  alpha?: number;
+  minIntervalDays?: number;
+  maxGapMultiplier?: number;
+}
+
+export interface SequentialEmaCycleResult {
+  initialBasalCycleDays: number;
+  estimatedCycleDays: number;
+  validIntervalsCount: number;
+  ignoredShortCount: number;
+  ignoredGapCount: number;
+  observedIntervals: number[];
+}
+
+/**
+ * Regra única e determinística de atualização de ciclo por EMA sequencial:
+ * - 0 ou 1 NF (`datesAsc.length < 2`): mantém integralmente o ciclo basal.
+ * - 2ª NF em diante: calcula `intervalo = data_atual - data_anterior`:
+ *   - Se `intervalo < 3d` (compra duplicada) ou `intervalo > ciclo_atual * 2.5` (hiato sem subir NF):
+ *     ignora o intervalo e mantém `ciclo_atual`.
+ *   - Caso contrário: `ciclo_novo = Math.round(0.4 * intervalo + 0.6 * ciclo_atual)`.
+ */
+export function computeSequentialEmaCycleDays(
+  input: SequentialEmaCycleInput,
+): SequentialEmaCycleResult {
+  const minCycle = Math.max(1, Math.round(input.minCycleDays ?? 3));
+  const maxCycle = Math.max(minCycle, Math.round(input.maxCycleDays ?? 180));
+  const alpha =
+    typeof input.alpha === 'number' && Number.isFinite(input.alpha) && input.alpha > 0 && input.alpha <= 1
+      ? input.alpha
+      : CYCLE_EMA_ALPHA;
+  const minInterval = Math.max(1, Math.round(input.minIntervalDays ?? CYCLE_EMA_MIN_INTERVAL_DAYS));
+  const maxGapMult =
+    typeof input.maxGapMultiplier === 'number' && Number.isFinite(input.maxGapMultiplier) && input.maxGapMultiplier > 1
+      ? input.maxGapMultiplier
+      : CYCLE_EMA_MAX_GAP_MULTIPLIER;
+
+  const initialBasalCycleDays = clamp(Math.round(input.basalCycleDays || 15), minCycle, maxCycle);
+  let currentCycleFloat = initialBasalCycleDays;
+  let validIntervalsCount = 0;
+  let ignoredShortCount = 0;
+  let ignoredGapCount = 0;
+  const observedIntervals: number[] = [];
+
+  for (let i = 1; i < input.datesAsc.length; i += 1) {
+    const prevDate = input.datesAsc[i - 1]!;
+    const currDate = input.datesAsc[i]!;
+    const interval = diffDaysBetweenKeys(prevDate, currDate);
+
+    if (interval < minInterval) {
+      ignoredShortCount += 1;
+      continue;
+    }
+    if (interval > currentCycleFloat * maxGapMult) {
+      ignoredGapCount += 1;
+      continue;
+    }
+
+    currentCycleFloat = clamp(
+      alpha * interval + (1 - alpha) * currentCycleFloat,
+      minCycle,
+      maxCycle,
+    );
+    validIntervalsCount += 1;
+    observedIntervals.push(interval);
+  }
+
+  return {
+    initialBasalCycleDays,
+    estimatedCycleDays: clamp(Math.round(currentCycleFloat), minCycle, maxCycle),
+    validIntervalsCount,
+    ignoredShortCount,
+    ignoredGapCount,
+    observedIntervals,
+  };
+}
+
 /**
  * Equação física unificada de taxa de consumo normalizada + EMA contínua:
  * - Parte de `R_0` (taxa basal da casa em `kg/dia`, `l/dia` ou `un/dia`).
@@ -3923,18 +4011,16 @@ export function buildForecastHistory(input: {
     input.unit ??
     (history[0]?.netVolumeUnit ?? 'un');
   const firstQty = Math.max(0.0001, readNormalizedPointQuantity(history[0]!, netUnit));
-  const priorDays = Math.max(
-    1,
-    typeof input.taxonomyBasalCycleDays === 'number' && input.taxonomyBasalCycleDays >= 1
-      ? input.taxonomyBasalCycleDays
-      : input.categoryPriorCycleDays,
+  const maxCycleLimit = input.maxShelfLifeDays ?? 180;
+  const priorDays = clamp(
+    Math.round(
+      typeof input.taxonomyBasalCycleDays === 'number' && input.taxonomyBasalCycleDays >= 1
+        ? input.taxonomyBasalCycleDays
+        : input.categoryPriorCycleDays,
+    ),
+    3,
+    maxCycleLimit,
   );
-  const initialRate =
-    typeof input.initialRatePerDay === 'number' &&
-    Number.isFinite(input.initialRatePerDay) &&
-    input.initialRatePerDay > 0
-      ? input.initialRatePerDay
-      : firstQty / priorDays;
 
   const entries: ForecastHistoryEntry[] = [];
   for (let i = 1; i < history.length; i += 1) {
@@ -3942,23 +4028,25 @@ export function buildForecastHistory(input: {
     const prev = history[i - 1]!;
     const curr = history[i]!;
 
-    const emaBefore = computeNormalizedEmaConsumptionRate({
-      points: priorSlice,
-      unit: netUnit,
-      initialRatePerDay: initialRate,
+    const seqBefore = computeSequentialEmaCycleDays({
+      datesAsc: priorSlice.map((p) => p.date),
+      basalCycleDays: priorDays,
+      minCycleDays: 3,
+      maxCycleDays: maxCycleLimit,
     });
 
     const basis: PredictionBasis =
-      emaBefore.intervalsCount === 0
+      seqBefore.validIntervalsCount === 0
         ? 'basal_ibge'
-        : emaBefore.intervalsCount === 1
+        : seqBefore.validIntervalsCount === 1
           ? 'ibge_blended'
           : 'real_history';
 
-    const rawCycleBefore = clamp(Math.round(emaBefore.daysOfStockFromLastPurchase), 1, 180);
+    const cycleBefore = seqBefore.estimatedCycleDays;
     const shelfLifeCapped =
-      input.maxShelfLifeDays !== null && rawCycleBefore > input.maxShelfLifeDays;
-    const cycleBefore = shelfLifeCapped ? input.maxShelfLifeDays! : rawCycleBefore;
+      input.maxShelfLifeDays !== null && cycleBefore >= input.maxShelfLifeDays;
+    const prevQty = Math.max(0.0001, readNormalizedPointQuantity(prev, netUnit));
+    const dailyRateBefore = Math.max(0.0001, roundClean4(prevQty / Math.max(1, cycleBefore)));
     const predictedNextDate = addDaysToDayKey(prev.date, cycleBefore);
     const errorDays = diffDaysBetweenKeys(predictedNextDate, curr.date);
 
@@ -3966,7 +4054,7 @@ export function buildForecastHistory(input: {
       predicted_next_date: predictedNextDate,
       actual_purchase_date: curr.date,
       cycle_days: cycleBefore,
-      daily_household_consumption: emaBefore.finalRatePerDay,
+      daily_household_consumption: dailyRateBefore,
       daily_household_consumption_unit: netUnit,
       basis,
       shelf_life_capped: shelfLifeCapped,
@@ -4150,37 +4238,42 @@ export function analyzeItemRepurchase(
       ? input.initialDailyConsumptionRate
       : Math.max(0.00001, referencePackForPrior / Math.max(1, categoryPriorCycleDays));
 
-  // Equação física unificada: Taxa Normalizada + EMA contínua
-  const emaResult = computeNormalizedEmaConsumptionRate({
-    points: annotatedHistory,
-    unit: dailyHouseholdConsumptionUnit,
-    initialRatePerDay: initialRateR0,
+  // Regra única de ciclo (0/1 NF mantém ciclo basal; 2ª NF+ EMA 0.4/0.6 com trava < 3d e > 2.5x ciclo)
+  const basalStartCycleDays = clamp(Math.round(categoryPriorCycleDays), 3, 180);
+  const sequentialEma = computeSequentialEmaCycleDays({
+    datesAsc: annotatedHistory.map((pt) => pt.date),
+    basalCycleDays: basalStartCycleDays,
+    minCycleDays: 3,
+    maxCycleDays: 180,
   });
 
   const isPassiveWindowOnly = totalPurchases > 0 && recent13mPurchasesCount === 0;
   const predictionBasis: PredictionBasis =
-    emaResult.intervalsCount === 0
+    totalPurchases < 2 || sequentialEma.validIntervalsCount === 0
       ? 'basal_ibge'
-      : emaResult.intervalsCount === 1
+      : sequentialEma.validIntervalsCount === 1
         ? 'ibge_blended'
         : 'real_history';
 
-  let effectiveRatePerDay = emaResult.finalRatePerDay;
   let rawEstimatedCycleDays =
-    totalPurchases > 0 && !isPassiveWindowOnly
-      ? clamp(Math.round(emaResult.daysOfStockFromLastPurchase), 1, 180)
-      : categoryPriorCycleDays;
+    totalPurchases >= 2 && !isPassiveWindowOnly
+      ? sequentialEma.estimatedCycleDays
+      : basalStartCycleDays;
   let estimatedCycleDays = rawEstimatedCycleDays;
+  let effectiveRatePerDay = Math.max(
+    0.0001,
+    lastNetVolume / Math.max(1, estimatedCycleDays),
+  );
   let temporalWindowUsed: TemporalWindowUsed = isPassiveWindowOnly
     ? 'window_passive_memory'
-    : emaResult.intervalsCount === 0
+    : totalPurchases < 2 || sequentialEma.validIntervalsCount === 0
       ? 'category_prior'
       : recent90dPurchasesCount >= 2
         ? 'window_90d_burn_rate'
         : 'window_13m_median';
   let cycleCalculationMode: CycleCalculationMode = isPassiveWindowOnly
     ? 'passive_memory'
-    : emaResult.intervalsCount === 0
+    : totalPurchases < 2 || sequentialEma.validIntervalsCount === 0
       ? 'category_prior'
       : 'normalized_ema';
   let dailyConsumptionRate =
@@ -4191,8 +4284,8 @@ export function analyzeItemRepurchase(
 
   let observedDispersionDays: number | null = null;
   let isIrregularPattern = false;
-  if (emaResult.observedIntervals.length >= 2) {
-    const ivs = emaResult.observedIntervals;
+  if (sequentialEma.observedIntervals.length >= 2) {
+    const ivs = sequentialEma.observedIntervals;
     const meanIv = ivs.reduce((s, v) => s + v, 0) / ivs.length;
     const varianceIv = ivs.reduce((s, v) => s + Math.pow(v - meanIv, 2), 0) / ivs.length;
     observedDispersionDays = Math.sqrt(varianceIv);
@@ -4207,18 +4300,21 @@ export function analyzeItemRepurchase(
   if (isPassiveWindowOnly) {
     confidence = 'low';
     confidenceReason = 'Última compra há mais de 13 meses (memória de portfólio sem alertas).';
-  } else if (emaResult.intervalsCount === 0) {
+  } else if (totalPurchases < 2) {
     confidence = 'low';
     confidenceReason =
       totalPurchases === 1
-        ? `Compra única recente; estoque de ${lastNetVolume}${dailyHouseholdConsumptionUnit} na taxa basal (${estimatedCycleDays}d).`
-        : `Sem histórico confirmado; ancorado na taxa basal (${estimatedCycleDays}d).`;
-  } else if (emaResult.intervalsCount >= 3 && !isIrregularPattern) {
+        ? `Compra única registrada; ciclo basal preservado (${estimatedCycleDays}d) aguardando 2ª NF.`
+        : `Sem histórico confirmado; ancorado no ciclo basal (${estimatedCycleDays}d).`;
+  } else if (sequentialEma.validIntervalsCount === 0) {
+    confidence = 'low';
+    confidenceReason = `Intervalos entre compras descartados como duplicados (< 3d) ou hiato (> 2.5x); ciclo basal mantido (${estimatedCycleDays}d).`;
+  } else if (sequentialEma.validIntervalsCount >= 3 && !isIrregularPattern) {
     confidence = 'high';
-    confidenceReason = `Taxa normalizada EMA consistente (${totalPurchases} compras, ${dailyHouseholdConsumption} ${dailyHouseholdConsumptionUnit}/dia).`;
+    confidenceReason = `Ciclo EMA (0.4/0.6) consistente (${totalPurchases} compras, ciclo ${estimatedCycleDays}d).`;
   } else {
     confidence = 'medium';
-    confidenceReason = `Taxa normalizada EMA em atualização contínua (${totalPurchases} compras, ${dailyHouseholdConsumption} ${dailyHouseholdConsumptionUnit}/dia).`;
+    confidenceReason = `Ciclo EMA (0.4/0.6) em atualização contínua (${totalPurchases} compras, ciclo ${estimatedCycleDays}d).`;
   }
 
   let shelfLifeCapped = false;

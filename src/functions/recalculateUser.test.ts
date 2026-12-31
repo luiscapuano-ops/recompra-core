@@ -357,13 +357,14 @@ test('GET /api/admin/governance/overview: KPIs reais, 16 colunas do Catálogo Ma
         manual_override: false,
       },
     ],
-    market_price_cache: [
+    store_sku_index: [
       {
         id: 'mambo_leite',
+        network: 'mambo',
         market: 'Mambo',
-        product_type_key: 'leites__leite_integral',
+        mapped_product_type_key: 'leites__leite_integral',
+        in_stock: true,
         price: 5.49,
-        savings: 0.8,
         updated_at: new Date().toISOString(),
       },
     ],

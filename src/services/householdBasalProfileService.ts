@@ -839,24 +839,17 @@ function normalizeBasalCartItem(
  */
 export function computeHouseholdBasalCycleMultiplier(
   profile: ParsedHouseholdBasalProfileV6,
-  item: Pick<BasalCartItemNormalized, 'ruler_rating'>,
+  _item?: Pick<BasalCartItemNormalized, 'ruler_rating'>,
 ): number {
   const comp = profile.summary.composition;
   const effectivePersons = Math.max(
     1,
     comp.adultsTotal + comp.children * 0.65 + comp.babies * 0.35,
   );
-  // Base de referência = 2.0 adultos-equivalentes (multiplicador 1.0)
+  // Opção 2: ajusta `default_basal_days` exclusivamente pelo número de moradores
+  // (base de referência = 2.0 adultos-equivalentes -> 1.0x; sem basalDose nem routineFactor).
   const sizeMultiplier = Math.max(0.55, Math.min(1.5, 2.0 / effectivePersons));
-
-  let rulerMultiplier = 1.0;
-  if (item.ruler_rating === 1) {
-    rulerMultiplier = 1.25;
-  } else if (item.ruler_rating === 3) {
-    rulerMultiplier = 0.8;
-  }
-
-  return Math.max(0.45, Math.min(1.85, Number((sizeMultiplier * rulerMultiplier).toFixed(3))));
+  return Number(sizeMultiplier.toFixed(3));
 }
 
 /**
@@ -2481,9 +2474,13 @@ export interface BasalDayZeroPhaseAssignment {
 }
 
 /**
- * Particiona deterministicamente itens basais elegíveis (sem NF-e nem feedback manual)
- * em 3 faixas de fase estacionária (`buy_now` ~22%, `buy_soon` ~28%, `not_needed` ~50%),
- * priorizando itens de giro curto (`<= short_cycle_threshold_days`, padrão 14d) no topo.
+ * Regra determinística de "meio estoque" (50% do ciclo) no Dia Zero (`total_purchases === 0`),
+ * sem cotas percentuais artificiais e sem puxar itens de ciclo longo para o topo:
+ * - Assume `days_until_next = Math.round(ciclo * 0.5)` no Dia Zero.
+ * - Ciclo <= 7 dias (<= 1 semana, ~0–3d restantes): `buy_now`.
+ * - Ciclo de 8 a 14 dias (1–2 semanas, ~4–7d restantes): `buy_soon` (`soon`).
+ * - Ciclo > 14 dias (> 7d restantes): `not_needed` com `days_until_next = Math.round(ciclo * 0.5)`
+ *   avançando naturalmente no tempo.
  */
 export function assignBasalDayZeroPhases(params: {
   uid: string;
@@ -2495,74 +2492,32 @@ export function assignBasalDayZeroPhases(params: {
   const result = new Map<string, BasalDayZeroPhaseAssignment>();
   if (!cfg.enabled || params.items.length === 0) return result;
 
-  const horizon = Math.max(1, Math.round(params.houseTripHorizonDays || 7));
   const ranked = params.items
     .map((entry) => ({
       ...entry,
-      isShortCycle: entry.baseCycleDays <= cfg.short_cycle_threshold_days,
       hashFraction: computeStableDayZeroHash(params.uid, entry.product_type_key),
     }))
     .sort((a, b) => {
-      if (a.isShortCycle !== b.isShortCycle) return a.isShortCycle ? -1 : 1;
+      if (a.baseCycleDays !== b.baseCycleDays) return a.baseCycleDays - b.baseCycleDays;
       if (a.hashFraction !== b.hashFraction) return a.hashFraction - b.hashFraction;
       return a.docId.localeCompare(b.docId);
     });
 
   const total = ranked.length;
-  let buyNowCount = 0;
-  let buySoonCount = 0;
-
-  if (total >= 3) {
-    buyNowCount =
-      cfg.buy_now_ratio > 0 ? Math.min(total, Math.max(1, Math.round(total * cfg.buy_now_ratio))) : 0;
-    buySoonCount =
-      cfg.buy_soon_ratio > 0 && total > buyNowCount
-        ? Math.min(total - buyNowCount, Math.max(1, Math.round(total * cfg.buy_soon_ratio)))
-        : 0;
-  } else {
-    for (const item of ranked) {
-      if (item.hashFraction < cfg.buy_now_ratio) buyNowCount += 1;
-      else if (item.hashFraction < cfg.buy_now_ratio + cfg.buy_soon_ratio) buySoonCount += 1;
-    }
-  }
 
   for (let idx = 0; idx < ranked.length; idx += 1) {
     const item = ranked[idx]!;
     const cycle = Math.max(1, Math.round(item.baseCycleDays));
+    const targetDaysUntilNext = Math.round(cycle * 0.5);
+    const syntheticElapsedDays = Math.max(0, cycle - targetDaysUntilNext);
+
     let bucket: BasalDayZeroPhaseBucket;
-    if (idx < buyNowCount) {
+    if (cycle <= 7) {
       bucket = 'buy_now';
-    } else if (idx < buyNowCount + buySoonCount) {
+    } else if (cycle <= 14) {
       bucket = 'buy_soon';
     } else {
       bucket = 'not_needed';
-    }
-
-    let targetDaysUntilNext: number;
-    let syntheticElapsedDays: number;
-    if (bucket === 'buy_now') {
-      targetDaysUntilNext = 0;
-      syntheticElapsedDays = cycle;
-    } else if (bucket === 'buy_soon') {
-      const maxSoonDays = Math.max(1, Math.min(horizon, cycle - 1));
-      const minSoonDays = Math.min(maxSoonDays, 2);
-      const frac = 0.25 + item.hashFraction * 0.5;
-      targetDaysUntilNext = Math.max(
-        minSoonDays,
-        Math.min(maxSoonDays, Math.round(minSoonDays + (maxSoonDays - minSoonDays) * frac)),
-      );
-      syntheticElapsedDays = Math.max(0, cycle - targetDaysUntilNext);
-    } else {
-      // not_needed: mantém folga acima do horizonte de ida ao mercado
-      const minNotNeededDays = horizon + 1;
-      if (cycle > minNotNeededDays) {
-        const maxElapsed = Math.max(0, cycle - minNotNeededDays);
-        syntheticElapsedDays = Math.min(maxElapsed, Math.round(maxElapsed * item.hashFraction * 0.5));
-        targetDaysUntilNext = Math.max(minNotNeededDays, cycle - syntheticElapsedDays);
-      } else {
-        syntheticElapsedDays = 0;
-        targetDaysUntilNext = minNotNeededDays;
-      }
     }
 
     result.set(item.docId, {
@@ -2578,7 +2533,13 @@ export function assignBasalDayZeroPhases(params: {
   return result;
 }
 
-function hasUserManualFeedbackSignal(userPref: Record<string, unknown> | null): boolean {
+function isNeutralQueroComprarToken(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false;
+  const norm = raw.trim().toLowerCase();
+  return norm === 'quero_comprar' || norm === 'quero comprar';
+}
+
+export function hasUserManualFeedbackSignal(userPref: Record<string, unknown> | null): boolean {
   if (!userPref) return false;
   if (userPref.ignorar_reposicao === true || userPref.excludedFromHouse === true) return true;
   if (userPref.isManualFrequency === true || userPref.manual_override === true) return true;
@@ -2595,10 +2556,20 @@ function hasUserManualFeedbackSignal(userPref: Record<string, unknown> | null): 
   ];
   for (const field of feedbackFields) {
     const val = userPref[field];
-    if (typeof val === 'string' && val.trim().length > 0) return true;
+    if (typeof val === 'string' && val.trim().length > 0 && !isNeutralQueroComprarToken(val)) {
+      return true;
+    }
   }
   const history = userPref.feedback_history ?? userPref.feedbackHistory;
-  if (Array.isArray(history) && history.length > 0) return true;
+  if (Array.isArray(history) && history.length > 0) {
+    const hasNonQueroComprar = history.some((entry) => {
+      if (!entry || typeof entry !== 'object') return false;
+      const rec = entry as Record<string, unknown>;
+      const rawType = rec.type ?? rec.action ?? rec.feedback_type ?? rec.status_feedback ?? '';
+      return typeof rawType === 'string' && rawType.trim().length > 0 && !isNeutralQueroComprarToken(rawType);
+    });
+    if (hasNonQueroComprar) return true;
+  }
   return false;
 }
 
@@ -2872,8 +2843,14 @@ export function planBasalV6MetricsForUser(params: {
       preCalibrationCycleDays = Math.round(customCycleNum);
       basalCycleSource = 'custom_cycle_days';
     } else {
-      preCalibrationCycleDays = physicalCycle.estimatedCycleDays;
-      basalCycleSource = 'product_taxonomy_per_capita';
+      // Opção 2: `default_basal_days` da taxonomia ajustado exclusivamente pelo número de moradores
+      // (sem `basalDose`, sem `routineFactor` e sem depender de `per_capita_daily_consumption`).
+      const maxCycleForNode = physicalSpec.max_cycle_days;
+      preCalibrationCycleDays = Math.max(
+        MIN_CYCLE_DAYS,
+        Math.min(maxCycleForNode, Math.round(validTaxonomyBasal * householdMultiplier)),
+      );
+      basalCycleSource = 'product_taxonomy_default_basal_days';
     }
 
     const pofCalibration = {
@@ -2884,8 +2861,8 @@ export function planBasalV6MetricsForUser(params: {
 
     const baseCycleDays = pofCalibration.cycleDays;
     const baseDailyConsumptionRate =
-      hasCustomCycle && baseCycleDays > 0
-        ? physicalCycle.effectiveStockQuantityBase / baseCycleDays
+      baseCycleDays > 0
+        ? physicalCycle.typicalPackSizeBase / baseCycleDays
         : physicalCycle.dailyHouseholdConsumption;
 
     preparedCandidates.push({
@@ -2994,7 +2971,7 @@ export function planBasalV6MetricsForUser(params: {
     const feedbackAndDecay = applyFeedbackAndDecayToCycleAnchor({
       baseCycleDays,
       baseDailyConsumptionRate,
-      stockQuantityBase: physicalCycle.effectiveStockQuantityBase,
+      stockQuantityBase: physicalCycle.typicalPackSizeBase,
       anchorDateIso,
       referenceDateIso,
       preference: userPref as Motor3PreferenceContext | null,
@@ -3026,8 +3003,8 @@ export function planBasalV6MetricsForUser(params: {
     let nextPurchaseIso = isInactive ? null : feedbackAndDecay.predictedNextDateIso;
     let daysUntilNext = isInactive ? null : feedbackAndDecay.daysUntilNext;
 
-    // No Dia Zero (<= 1 dia do onboarding), garante fidelidade exata às 3 faixas configuradas
-    // mesmo quando `baseCycleDays <= houseTripHorizonDays` (ex.: ciclo 7d com ida semanal H=7d).
+    // No Dia Zero (0 compras, <= 1.5d do onboarding), aplica a regra determinística de meio estoque (50%):
+    // `days_until_next = Math.round(ciclo * 0.5)`, `<= 7d -> buy_now`, `8..14d -> soon`, `> 14d -> not_needed`.
     if (useDayZeroPhase && dayZeroPhase && !isInactive && elapsedFromOnboardingDays <= 1.5) {
       const targetUrgency: 'buy_now' | 'soon' | 'not_needed' =
         dayZeroPhase.bucket === 'buy_now'
@@ -3037,16 +3014,8 @@ export function planBasalV6MetricsForUser(params: {
             : 'not_needed';
       urgencyStatus = targetUrgency;
       isInactive = false;
-      if (daysUntilNext === null || (targetUrgency === 'not_needed' && daysUntilNext <= effectiveHorizonDays)) {
-        daysUntilNext = dayZeroPhase.targetDaysUntilNext;
-        nextPurchaseIso = new Date(referenceMs + daysUntilNext * DAY_MS).toISOString();
-      } else if (targetUrgency === 'soon' && (daysUntilNext <= 0 || daysUntilNext > effectiveHorizonDays)) {
-        daysUntilNext = dayZeroPhase.targetDaysUntilNext;
-        nextPurchaseIso = new Date(referenceMs + daysUntilNext * DAY_MS).toISOString();
-      } else if (targetUrgency === 'buy_now' && daysUntilNext > 0) {
-        daysUntilNext = 0;
-        nextPurchaseIso = new Date(referenceMs).toISOString();
-      }
+      daysUntilNext = Math.max(0, Math.round(dayZeroPhase.targetDaysUntilNext - elapsedFromOnboardingDays));
+      nextPurchaseIso = new Date(referenceMs + daysUntilNext * DAY_MS).toISOString();
     }
 
     const mobileUrgencyStatus: 'buy_now' | 'buy_soon' | 'not_needed' | 'inactive' =

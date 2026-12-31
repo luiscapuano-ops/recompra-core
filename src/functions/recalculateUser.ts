@@ -63,6 +63,7 @@ import {
   type PurchaseInstance,
 } from '../engines/repurchase.ts';
 import {
+  computeHouseholdBasalCycleMultiplier,
   parseHouseholdBasalProfile,
   planBasalV6MetricsForUser,
   selectBestHouseholdProfileDocument,
@@ -948,40 +949,8 @@ export async function executeRecalculateUser(
         delete merged.manual_feedback;
       }
 
-      // Reativação explícita via `quero_comprar`:
-      // apenas quando o evento `quero_comprar` ainda estiver dentro da janela válida (<= 7d) e
-      // for mais recente que uma exclusão prévia em Preferências.
-      if (latest.type === 'quero_comprar') {
-        const latestMs = parseIsoTimestampMs(latest.date) ?? 0;
-        const isWithinFreshWindow =
-          latestMs > 0 &&
-          Math.max(0, referenceMs - latestMs) <= BUY_NOW_FEEDBACK_VALIDITY_DAYS * 86_400_000;
-        const exclusionTsMs = exclusionTsMsByKey.get(resolvedKey) ?? 0;
-        const wasExcludedInPrefs =
-          merged.excludedFromHouse === true || merged.ignorar_reposicao === true;
-        const shouldClearExclusion =
-          isWithinFreshWindow &&
-          wasExcludedInPrefs &&
-          (latestMs > exclusionTsMs || exclusionTsMs === 0);
-
-        if (shouldClearExclusion) {
-          merged.excludedFromHouse = false;
-          merged.ignorar_reposicao = false;
-          merged.is_spot = false;
-          merged.isSpot = false;
-          merged.is_recurring = true;
-          merged.isRecurring = true;
-          merged.agora_nao_consecutive_votes = 0;
-          merged.snoozed_until = null;
-          merged.reactivated_by_feedback = 'quero_comprar';
-          merged.reactivated_at = latest.date;
-          reactivatedKeys.set(resolvedKey, { reactivatedAtIso: latest.date });
-        } else if (isWithinFreshWindow) {
-          // Mesmo quando não estava em `excludedFromHouse`, `quero_comprar` fresco zera qualquer resíduo da escada/soneca
-          merged.agora_nao_consecutive_votes = 0;
-          merged.snoozed_until = null;
-        }
-      }
+      // `quero_comprar` é 100% desacoplado do cálculo de ciclo e recorrência:
+      // atua apenas como sinal efêmero de lista ativa, sem mutar `is_recurring`, `is_spot` ou `custom_cycle_days` em `item_preferences`.
     }
   }
 
@@ -1523,20 +1492,16 @@ export async function executeRecalculateUser(
       taxonomyPhysicalSpecByKey.get(ptk) ?? taxonomyPhysicalSpecByKey.get(ptk.toLowerCase()) ?? null;
     const rawExplicitTaxDays =
       taxonomyBasalDaysByKey.get(ptk) ?? taxonomyBasalDaysByKey.get(ptk.toLowerCase()) ?? null;
-    const hasConfiguredPerCapita =
-      taxonomyHasPerCapitaKeys.has(ptk) || taxonomyHasPerCapitaKeys.has(ptk.toLowerCase());
-    const physicalCycle =
-      basalProfile && matchedPhysicalSpec && (hasConfiguredPerCapita || rawExplicitTaxDays === null)
-        ? computePhysicalHouseholdBasalCycle({
-            spec: matchedPhysicalSpec,
-            composition: basalProfile.summary.composition,
-            kitchenUsage: basalProfile.summary.kitchen_usage,
-            rulerRatings: basalProfile.summary.ruler_ratings,
-          })
+    // Opção 2: usa `default_basal_days` da taxonomia ajustado apenas pelo número de moradores
+    // (sem `basalDose`, sem `routineFactor` e sem depender de `per_capita_daily_consumption`).
+    const residentMultiplier = basalProfile
+      ? computeHouseholdBasalCycleMultiplier(basalProfile)
+      : 1;
+    const maxBasalCap = matchedPhysicalSpec?.max_cycle_days ?? 180;
+    const taxonomyBasalCycleDays =
+      rawExplicitTaxDays !== null
+        ? Math.max(3, Math.min(maxBasalCap, Math.round(rawExplicitTaxDays * residentMultiplier)))
         : null;
-    const taxonomyBasalCycleDays = physicalCycle
-      ? physicalCycle.estimatedCycleDays
-      : rawExplicitTaxDays;
     const prediction = computeRecurrenceAndPredictionForGroup({
       purchaseTimestampsMs: group.timestampsMs,
       instances: group.instances,
@@ -1548,7 +1513,7 @@ export async function executeRecalculateUser(
       subcategoria: group.subcategoria,
       ondeGuardamosEfetivo: group.onde_guardamos_efetivo,
       taxonomyBasalCycleDays,
-      initialDailyConsumptionRate: physicalCycle?.dailyHouseholdConsumption ?? null,
+      initialDailyConsumptionRate: null,
       taxonomyBaseUnit: matchedPhysicalSpec?.base_unit ?? null,
       taxonomyTypicalNetQuantityBase: matchedPhysicalSpec?.typical_net_quantity_base ?? null,
       total90dPurchasesCount,

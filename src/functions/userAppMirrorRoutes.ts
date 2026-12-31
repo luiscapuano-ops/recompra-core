@@ -38,6 +38,7 @@ export interface AdminUserDirectoryEntry {
   display_name: string;
   email: string | null;
   legal_consent_accepted: boolean;
+  is_test?: boolean;
   updated_at: string | null;
   tier_profile?: UserTierProfile | null;
 }
@@ -149,6 +150,7 @@ export interface UserAppMirrorPayload {
     display_name: string;
     email: string | null;
     legal_consent_accepted: boolean;
+    is_test: boolean;
     selectedInterests: string[];
     selectedInterestsUpdatedAt: string | null;
     created_at: string | null;
@@ -378,6 +380,7 @@ export class FirestoreUserAppMirrorStore implements UserAppMirrorStore {
           display_name: displayName,
           email,
           legal_consent_accepted: legalAccepted,
+          is_test: data.is_test === true,
           updated_at:
             parseTimestampToIso(data.updatedAt ?? data.updated_at ?? data.lastLoginAt ?? data.createdAt) ??
             null,
@@ -1117,6 +1120,7 @@ export function buildUserAppMirrorPayload(
       display_name: displayName,
       email,
       legal_consent_accepted: legalConsentAccepted,
+      is_test: userDoc.is_test === true,
       selectedInterests,
       selectedInterestsUpdatedAt,
       created_at: parseTimestampToIso(userDoc.createdAt ?? userDoc.created_at),

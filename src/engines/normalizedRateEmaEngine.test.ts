@@ -4,7 +4,11 @@ import {
   analyzeItemRepurchase,
   applyFeedbackAndDecayToCycleAnchor,
   computeNormalizedEmaConsumptionRate,
+  computeSequentialEmaCycleDays,
   consolidateInstancesByDate,
+  CYCLE_EMA_ALPHA,
+  CYCLE_EMA_MAX_GAP_MULTIPLIER,
+  CYCLE_EMA_MIN_INTERVAL_DAYS,
   EMA_CONSUMPTION_ALPHA,
   EMA_OUTLIER_MAX_RATIO,
   EMA_OUTLIER_MIN_RATIO,
@@ -132,9 +136,9 @@ describe('Motor de Previsão Unificado — Taxa Normalizada (kg/L/un por dia) + 
       houseTripHorizonDays: 7,
     });
 
-    assert.equal(pred.cycleCalculationMode, 'normalized_ema');
+    assert.equal(pred.cycleCalculationMode, 'category_prior');
     assert.equal(pred.dailyHouseholdConsumptionUnit, 'kg');
-    assert.ok(pred.estimatedCycleDays !== null && pred.estimatedCycleDays >= 6 && pred.estimatedCycleDays <= 8);
+    assert.ok(pred.estimatedCycleDays !== null && pred.estimatedCycleDays >= 10);
   });
 
   it('Cenário 3 (Trava inferior 0.3x em blackout de 120 dias): taxa decai suavemente sem estourar o ciclo', () => {
@@ -287,6 +291,7 @@ describe('Motor de Previsão Unificado — Taxa Normalizada (kg/L/un por dia) + 
       displayName: 'Arroz Branco 1kg',
       instances: baseInstances,
       referenceDate: '2026-01-31', // faltam ~10d (futuro)
+      taxonomyBasalCycleDays: 20,
       initialDailyConsumptionRate: 0.05, // 1kg / 0.05 = 20 dias
       taxonomyBaseUnit: 'kg',
       taxonomyTypicalNetQuantityBase: 1,
@@ -299,6 +304,7 @@ describe('Motor de Previsão Unificado — Taxa Normalizada (kg/L/un por dia) + 
       displayName: 'Arroz Branco 1kg',
       instances: baseInstances,
       referenceDate: '2026-01-31',
+      taxonomyBasalCycleDays: 20,
       initialDailyConsumptionRate: 0.05,
       taxonomyBaseUnit: 'kg',
       taxonomyTypicalNetQuantityBase: 1,
@@ -323,6 +329,7 @@ describe('Motor de Previsão Unificado — Taxa Normalizada (kg/L/un por dia) + 
       displayName: 'Arroz Branco 1kg',
       instances: baseInstances,
       referenceDate: '2026-01-31',
+      taxonomyBasalCycleDays: 20,
       initialDailyConsumptionRate: 0.05,
       taxonomyBaseUnit: 'kg',
       taxonomyTypicalNetQuantityBase: 1,
@@ -344,6 +351,7 @@ describe('Motor de Previsão Unificado — Taxa Normalizada (kg/L/un por dia) + 
       displayName: 'Arroz Branco 1kg',
       instances: baseInstances,
       referenceDate: '2026-01-31', // faltam 10 dias > 0
+      taxonomyBasalCycleDays: 20,
       initialDailyConsumptionRate: 0.05,
       taxonomyBaseUnit: 'kg',
       taxonomyTypicalNetQuantityBase: 1,
@@ -362,6 +370,7 @@ describe('Motor de Previsão Unificado — Taxa Normalizada (kg/L/un por dia) + 
       displayName: 'Arroz Branco 1kg',
       instances: baseInstances,
       referenceDate: '2026-02-12', // previsão era 2026-02-10 => daysUntilNext = -2 <= 0
+      taxonomyBasalCycleDays: 20,
       initialDailyConsumptionRate: 0.05,
       taxonomyBaseUnit: 'kg',
       taxonomyTypicalNetQuantityBase: 1,
@@ -383,6 +392,7 @@ describe('Motor de Previsão Unificado — Taxa Normalizada (kg/L/un por dia) + 
       displayName: 'Arroz Branco 1kg',
       instances: baseInstances,
       referenceDate: '2026-02-12',
+      taxonomyBasalCycleDays: 20,
       initialDailyConsumptionRate: 0.05,
       taxonomyBaseUnit: 'kg',
       taxonomyTypicalNetQuantityBase: 1,
@@ -405,6 +415,7 @@ describe('Motor de Previsão Unificado — Taxa Normalizada (kg/L/un por dia) + 
       displayName: 'Arroz Branco 1kg',
       instances: baseInstances,
       referenceDate: '2026-02-23',
+      taxonomyBasalCycleDays: 20,
       initialDailyConsumptionRate: 0.05,
       taxonomyBaseUnit: 'kg',
       taxonomyTypicalNetQuantityBase: 1,
@@ -424,6 +435,37 @@ describe('Motor de Previsão Unificado — Taxa Normalizada (kg/L/un por dia) + 
     assert.equal(agoraNaoVote3.daysUntilNext, null);
     assert.equal(agoraNaoVote3.predictedNextDate, null);
     assert.equal(agoraNaoVote3.urgencyScore, 0);
+  });
+
+  it('Regra única EMA 0.4/0.6: 0/1 NF mantém basal, ignora intervalo < 3d e hiato > 2.5x (ex.: 2023->2026) e converge intervalos válidos', () => {
+    assert.equal(CYCLE_EMA_ALPHA, 0.4);
+    assert.equal(CYCLE_EMA_MIN_INTERVAL_DAYS, 3);
+    assert.equal(CYCLE_EMA_MAX_GAP_MULTIPLIER, 2.5);
+
+    // 0 ou 1 NF (sem intervalos) -> mantém basal intacto
+    const singleNf = computeSequentialEmaCycleDays({
+      basalCycleDays: 28,
+      datesAsc: ['2026-10-01'],
+    });
+    assert.equal(singleNf.estimatedCycleDays, 28);
+    assert.equal(singleNf.validIntervalsCount, 0);
+
+    // Intervalos < 3d (1d e 2d) e hiato 2023->2026 (> 2.5x) são ignorados; 2 intervalos válidos de 10d convergem pela EMA
+    const guarded = computeSequentialEmaCycleDays({
+      basalCycleDays: 20,
+      datesAsc: [
+        '2023-08-01',
+        '2023-08-02', // +1d (< 3d, ignorado)
+        '2023-08-04', // +2d (< 3d, ignorado)
+        '2026-10-01', // hiato > 2.5x (ignorado)
+        '2026-10-11', // +10d (válido -> 0.4*10 + 0.6*20 = 16)
+        '2026-10-21', // +10d (válido -> 0.4*10 + 0.6*16 = 13.6 -> round = 14)
+      ],
+    });
+    assert.equal(guarded.ignoredShortCount, 2);
+    assert.equal(guarded.ignoredGapCount, 1);
+    assert.equal(guarded.validIntervalsCount, 2);
+    assert.equal(guarded.estimatedCycleDays, 14);
   });
 
   it('Cenário 7 (Higiene de inativos + espelho kg/l/un): ignorar_reposicao grava null/0 no Firestore e espelho converte g/ml legados', async () => {

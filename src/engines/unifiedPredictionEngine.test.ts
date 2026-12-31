@@ -205,12 +205,12 @@ describe('Bloco 1 — Motor 3.0 unificado (split-brain removido, distinctDatesCo
 
     const metrics = store.metricsByUser.get('uid_motor3')!;
 
-    // 1. Run-rate por quantidade (EMA com taxa normalizada em l/dia)
+    // 1. Regra única EMA 0.4/0.6 por intervalo (2 compras com 10d de intervalo, imune ao pico de quantidade 6u)
     const rrMetric = metrics.get('leites__produto_consumo_continuo')!;
     assert.equal(rrMetric.isRecurring, true);
     assert.equal(rrMetric.temporal_window_used, 'window_90d_burn_rate');
     assert.equal(rrMetric.cycle_calculation_mode, 'normalized_ema');
-    assert.ok((rrMetric.estimated_cycle_days as number) >= 30 && (rrMetric.estimated_cycle_days as number) <= 36);
+    assert.ok((rrMetric.estimated_cycle_days as number) >= 10 && (rrMetric.estimated_cycle_days as number) <= 14);
     assert.ok(typeof rrMetric.daily_consumption_rate === 'number' && (rrMetric.daily_consumption_rate as number) > 0);
 
     // 2. Janela sazonal 13m expurgando o hiato de 162 dias (EMA ignora sampling gap e converge para ~30d!)
@@ -343,23 +343,23 @@ describe('Bloco 2 — product_taxonomy.per_capita_daily_consumption no basal_v6 
 
     const metrics = store.metricsByUser.get('uid_tax_basal')!;
 
-    // Limpeza (2.0 L / 0.028 L/dia para 1 adulto = 71d; jamais achatado para 7d!)
+    // Opção 2: Limpeza usa default_basal_days (46d) ajustado apenas pelos moradores (1 adulto -> 1.5x = 69d; jamais achatado para 7d!)
     const limpeza = metrics.get('roupas__item_limpeza_longa')!;
     assert.equal(limpeza.origem, 'basal_v6');
-    assert.equal(limpeza.basal_cycle_source, 'product_taxonomy_per_capita');
-    assert.equal(limpeza.estimated_cycle_days, 71);
+    assert.equal(limpeza.basal_cycle_source, 'product_taxonomy_default_basal_days');
+    assert.equal(limpeza.estimated_cycle_days, 69);
     assert.equal(limpeza.urgency_status, 'not_needed');
 
-    // Hortifrúti com régua 3 e dose=2 acoplada (2 * 1.0 kg / (0.07 * 1.0 * 1.30) = 22d -> teto perecível fresco 21d)
+    // Opção 2: Hortifrúti usa default_basal_days (7d) * 1.5x = 11d (ignora dose=2, rulerRating=3 e per_capita_daily_consumption)
     const fresco = metrics.get('frutas__item_fresco_curto')!;
     assert.equal(fresco.origem, 'basal_v6');
-    assert.equal(fresco.basal_cycle_source, 'product_taxonomy_per_capita');
-    assert.equal(fresco.estimated_cycle_days, 21);
+    assert.equal(fresco.basal_cycle_source, 'product_taxonomy_default_basal_days');
+    assert.equal(fresco.estimated_cycle_days, 11);
 
-    // Cold-start (1 compra + recorrente: true) usa default_basal_days = 28d
+    // Cold-start (1 compra + recorrente: true) usa default_basal_days (28d) * 1.5x (1 adulto) = 42d
     const coldStart = metrics.get('despensa__item_cold_start')!;
     assert.equal(coldStart.origem, 'real_history');
-    assert.equal(coldStart.estimated_cycle_days, 28);
+    assert.equal(coldStart.estimated_cycle_days, 42);
   });
 });
 
@@ -818,7 +818,7 @@ describe('Bloco 5 — Evolução Conceitual do Motor 3.0 (Blackouts Globais, Ant
   });
 
   it('protege burn_rate_90d contra explosão de compra em lote, colapso para 1 dia e itens pesáveis/unidades mistas', () => {
-    // 1. Compra em lote (n >= 3): 2u, 2u, 12u a cada 14 dias -> EMA preserva taxa estável e escala estoque proporcionalmente (12 / R)
+    // 1. Compra em lote (n >= 3): 2u, 2u, 12u a cada 14 dias -> EMA por intervalo mantém ciclo em 14d sem explosão por lote
     const bulkSpike = analyzeItemRepurchase({
       productTypeKey: 'despensa__item_lote',
       displayName: 'Item Em Lote',
@@ -833,9 +833,10 @@ describe('Bloco 5 — Evolução Conceitual do Motor 3.0 (Blackouts Globais, Ant
       ],
     });
     assert.equal(bulkSpike.cycleCalculationMode, 'normalized_ema');
-    assert.ok(
-      bulkSpike.estimatedCycleDays !== null && bulkSpike.estimatedCycleDays >= 60 && bulkSpike.estimatedCycleDays <= 95,
-      `Esperava estoque proporcional para 12u (~84d), obteve ${bulkSpike.estimatedCycleDays}d`,
+    assert.equal(
+      bulkSpike.estimatedCycleDays,
+      14,
+      `Esperava ciclo estável de 14d imune ao pico de quantidade 12u, obteve ${bulkSpike.estimatedCycleDays}d`,
     );
 
     // 2. Colapso de quantidade (19u depois 2u em 14d): taxa EMA amortecida evita colapso para 1d

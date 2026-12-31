@@ -108,7 +108,7 @@ test('V2.2 — Consumo diário por volume líquido (kg/dia, l/dia, un/dia) e esc
   });
 
   const refDate = '2026-10-30T12:00:00.000Z';
-  // 2 compras habituais de 500g a cada 15d (~0.0333 kg/dia), 3ª compra em promoção de 1kg -> ciclo dobra para 30d!
+  // 3 compras a cada 15d (basal 15d): regra única de EMA por intervalo mantém ciclo em 15d mesmo com variação de embalagem (1kg/15d = 0.0667 kg/d)
   const coffeeBulk = analyzeItemRepurchase({
     productTypeKey: 'cafes_e_chas__cafe_em_po',
     displayName: 'Café em Pó',
@@ -127,12 +127,12 @@ test('V2.2 — Consumo diário por volume líquido (kg/dia, l/dia, un/dia) e esc
 
   assert.equal(coffeeBulk.dailyHouseholdConsumptionUnit, 'kg');
   assert.ok(
-    Math.abs(coffeeBulk.dailyHouseholdConsumption - 0.0333) < 0.002,
-    `Consumo esperado ~0.0333 kg/dia, obtido ${coffeeBulk.dailyHouseholdConsumption}`,
+    Math.abs(coffeeBulk.dailyHouseholdConsumption - 0.0667) < 0.002,
+    `Consumo esperado ~0.0667 kg/dia, obtido ${coffeeBulk.dailyHouseholdConsumption}`,
   );
-  assert.equal(coffeeBulk.estimatedCycleDays, 30);
+  assert.equal(coffeeBulk.estimatedCycleDays, 15);
 
-  // Líquido em l/dia com compra promocional 2x500ml (= 1L)
+  // Líquido em l/dia a cada 20d (basal 20d): ciclo estável em 20d (1L / 20d = 0.05 l/d)
   const oilBulk = analyzeItemRepurchase({
     productTypeKey: 'oleos_e_azeites__azeite_de_oliva',
     displayName: 'Azeite de Oliva',
@@ -150,10 +150,10 @@ test('V2.2 — Consumo diário por volume líquido (kg/dia, l/dia, un/dia) e esc
   });
 
   assert.equal(oilBulk.dailyHouseholdConsumptionUnit, 'l');
-  assert.ok(Math.abs(oilBulk.dailyHouseholdConsumption - 0.025) < 0.002);
-  assert.equal(oilBulk.estimatedCycleDays, 40);
+  assert.ok(Math.abs(oilBulk.dailyHouseholdConsumption - 0.05) < 0.002);
+  assert.equal(oilBulk.estimatedCycleDays, 20);
 
-  // Item pesável em KG reporta kg/dia pela equação EMA unificada
+  // Item pesável em KG a cada 10d reporta kg/dia (0.9 kg / 10d = 0.09 kg/dia)
   const weighable = analyzeItemRepurchase({
     productTypeKey: 'legumes__tomate',
     displayName: 'Tomate',
@@ -171,7 +171,7 @@ test('V2.2 — Consumo diário por volume líquido (kg/dia, l/dia, un/dia) e esc
   });
 
   assert.equal(weighable.dailyHouseholdConsumptionUnit, 'kg');
-  assert.ok(Math.abs(weighable.dailyHouseholdConsumption - 0.093) < 0.01);
+  assert.ok(Math.abs(weighable.dailyHouseholdConsumption - 0.09) < 0.01);
   assert.equal(weighable.estimatedCycleDays, 10);
 });
 
@@ -448,7 +448,7 @@ test('V2.4 — Transição suave POF IBGE (basal_ibge -> ibge_blended 50/50 -> r
   assert.equal(onePurchase.isRecurring, false);
   assert.equal(onePurchase.recurrenceLabel, 'Ocasional');
 
-  // 2 compras válidas (intervalo real = 10d, basal IBGE = 20d) -> EMA suave (R_0=0.05, R_obs=0.10 -> R_1=0.0675 -> 15d)
+  // 2 compras válidas (intervalo real = 10d, basal = 20d) -> EMA 0.4/0.6: 0.4*10 + 0.6*20 = 16d
   const twoPurchases = computeRecurrenceAndPredictionForGroup({
     purchaseTimestampsMs: [refMs - 15 * dayMs, refMs - 5 * dayMs],
     referenceMs: refMs,
@@ -460,10 +460,10 @@ test('V2.4 — Transição suave POF IBGE (basal_ibge -> ibge_blended 50/50 -> r
     taxonomyBasalCycleDays: 20,
   });
   assert.equal(twoPurchases.prediction_basis, 'ibge_blended');
-  assert.equal(twoPurchases.estimated_cycle_days, 15);
+  assert.equal(twoPurchases.estimated_cycle_days, 16);
   assert.equal(twoPurchases.isRecurring, true);
 
-  // 3+ compras válidas (intervalos reais = 10d, 10d) -> EMA converge continuamente para 10d (2º passo = 13d < 15d)
+  // 3+ compras válidas (intervalos reais = 10d, 10d) -> EMA 0.4/0.6: round(0.4*10 + 0.6*16) = 14d
   const threePurchases = computeRecurrenceAndPredictionForGroup({
     purchaseTimestampsMs: [refMs - 25 * dayMs, refMs - 15 * dayMs, refMs - 5 * dayMs],
     referenceMs: refMs,
@@ -475,7 +475,7 @@ test('V2.4 — Transição suave POF IBGE (basal_ibge -> ibge_blended 50/50 -> r
     taxonomyBasalCycleDays: 20,
   });
   assert.equal(threePurchases.prediction_basis, 'real_history');
-  assert.equal(threePurchases.estimated_cycle_days, 13);
+  assert.equal(threePurchases.estimated_cycle_days, 14);
 });
 
 test('V2.5 — Proteção contra hiatos / pausas de hábito (>45d perecíveis e >120d não perecíveis)', () => {
@@ -483,7 +483,8 @@ test('V2.5 — Proteção contra hiatos / pausas de hábito (>45d perecíveis e 
   const refMs = Date.parse(refDate);
   const dayMs = 24 * 60 * 60 * 1000;
 
-  // Perecível com apenas 2 compras separadas por 60d (> 45d): pausa de hábito, não vira Recorrente
+  // Perecível com 2 compras separadas por 60d (hiato ignorado > 2.5x) e compra recente há 5d:
+  // mantém ciclo basal ativo (não zera ciclo_medio_dias para null)
   const perishablePauseOnly = computeRecurrenceAndPredictionForGroup({
     purchaseTimestampsMs: [refMs - 65 * dayMs, refMs - 5 * dayMs],
     referenceMs: refMs,
@@ -495,7 +496,8 @@ test('V2.5 — Proteção contra hiatos / pausas de hábito (>45d perecíveis e 
   });
   assert.equal(perishablePauseOnly.habit_pause_detected, true);
   assert.equal(perishablePauseOnly.prediction_basis, 'basal_ibge');
-  assert.equal(perishablePauseOnly.isRecurring, false);
+  assert.equal(perishablePauseOnly.isRecurring, true);
+  assert.ok(perishablePauseOnly.estimated_cycle_days !== null && perishablePauseOnly.estimated_cycle_days > 0);
 
   // Perecível com rotina semanal (7d) interrompida por pausa de 55d e retomada semanal (7d):
   // mediana permanece 7d, sem ser contaminada pela pausa de 55d

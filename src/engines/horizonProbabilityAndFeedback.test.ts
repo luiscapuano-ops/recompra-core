@@ -603,6 +603,12 @@ describe('Bloco 2 — Horizonte de Compra da Casa (H), Probabilidade Contínua e
 
   it('persiste repurchase_probability, house_trip_horizon_days, probability_band e urgency_status retrocompatível em metricas_previsoes no executeRecalculateUser', async () => {
     const store = new InMemoryRecalculateUserStore({
+      productTaxonomy: [
+        { id: 'mercearia__item_regular_a', product_type_key: 'mercearia__item_regular_a', default_basal_days: 7, active: true },
+        { id: 'mercearia__item_regular_b', product_type_key: 'mercearia__item_regular_b', default_basal_days: 7, active: true },
+        { id: 'mercearia__item_regular_c', product_type_key: 'mercearia__item_regular_c', default_basal_days: 7, active: true },
+        { id: 'bebidas__item_basal_teste', product_type_key: 'bebidas__item_basal_teste', default_basal_days: 14, active: true },
+      ],
       globalCatalog: [
         {
           id: 'cat_h_1',
@@ -947,13 +953,14 @@ describe('Higiene guiada por product_taxonomy ativa, deduplicação de preferên
     assert.notEqual(cafeMetric.urgency_status, 'inactive');
   });
 
-  it('reativa automaticamente item excluído / nao_tenho_interesse / inativo quando chega quero_comprar mais recente (histórico real e basal_v6)', async () => {
+  it('mantém quero_comprar 100% desacoplado de item_preferences e do motor (não reativa item excluído nem muta recorrência)', async () => {
     const taxonomyDocs = [
       {
         id: 'laticinios__manteiga',
         product_type_key: 'laticinios__manteiga',
         produto_generico: 'Manteiga',
         product_type_label: 'Manteiga',
+        default_basal_days: 14,
         active: true,
       },
       {
@@ -961,6 +968,7 @@ describe('Higiene guiada por product_taxonomy ativa, deduplicação de preferên
         product_type_key: 'higiene__creme_dental',
         produto_generico: 'Creme Dental',
         product_type_label: 'Creme Dental',
+        default_basal_days: 30,
         active: true,
       },
     ];
@@ -1043,27 +1051,8 @@ describe('Higiene guiada por product_taxonomy ativa, deduplicação de preferên
           },
         ],
       },
-      // Histórico de feedbacks: 3x `agora_nao` + `nao_tenho_interesse` seguidos por `quero_comprar` mais recente!
       feedbackEventsByUser: {
         uid_react: [
-          {
-            id: 'fb_m_1',
-            product_type_key: 'laticinios__manteiga',
-            acao: 'agora_nao',
-            timestamp: '2026-10-16T10:00:00.000Z',
-          },
-          {
-            id: 'fb_m_2',
-            product_type_key: 'laticinios__manteiga',
-            acao: 'agora_nao',
-            timestamp: '2026-10-25T10:00:00.000Z',
-          },
-          {
-            id: 'fb_m_3',
-            product_type_key: 'laticinios__manteiga',
-            acao: 'agora_nao',
-            timestamp: '2026-11-03T10:00:00.000Z',
-          },
           {
             id: 'fb_m_4',
             product_type_key: 'laticinios__manteiga',
@@ -1097,34 +1086,25 @@ describe('Higiene guiada por product_taxonomy ativa, deduplicação de preferên
       store,
     );
 
-    assert.equal(summary.quero_comprar_reactivations, 2);
+    // `quero_comprar` é estritamente um override efêmero de lista e NÃO reativa nem altera preferências
+    assert.equal(summary.quero_comprar_reactivations, 0);
 
-    // 1. Item de histórico real voltou ao ciclo ativo com escada zerada e sem snooze
     const manteigaMetric = store.metricsByUser.get('uid_react')!.get('laticinios__manteiga')!;
-    assert.equal(manteigaMetric.urgency_status, 'buy_now');
-    assert.equal(manteigaMetric.isRecurring, true);
-    assert.equal(manteigaMetric.agora_nao_consecutive_votes, undefined);
-    assert.equal(manteigaMetric.snoozed_until, undefined);
-    assert.ok((manteigaMetric.repurchase_probability as number) >= 75);
-    assert.equal(manteigaMetric.probability_band, 'high_certainty');
+    assert.equal(manteigaMetric.urgency_status, 'inactive');
+    assert.equal(manteigaMetric.isRecurring, false);
 
-    // 2. Item basal_v6 também saiu da exclusão e voltou ativo
-    const cremeMetric = store.metricsByUser.get('uid_react')!.get('higiene__creme_dental')!;
-    assert.equal(cremeMetric.origem, 'basal_v6');
-    assert.equal(cremeMetric.urgency_status, 'buy_now');
-    assert.equal(cremeMetric.agora_nao_consecutive_votes, undefined);
-    assert.equal(cremeMetric.snoozed_until, undefined);
+    const cremeMetric = store.metricsByUser.get('uid_react')!.get('higiene__creme_dental');
+    assert.ok(!cremeMetric || cremeMetric.urgency_status === 'inactive');
 
-    // 3. Estado persistido em `item_preferences` e `preferencias_itens` foi limpo com upsert canônico
+    // Estado persistido em `item_preferences` e `preferencias_itens` permanece preservado como excluído
     const itemPrefsAfter = store.itemPreferencesByUser.get('uid_react')!;
-    assert.equal(itemPrefsAfter.has('pref_manteiga_antiga'), false);
-    assert.equal(itemPrefsAfter.get('laticinios__manteiga')!.excludedFromHouse, false);
-    assert.equal(itemPrefsAfter.get('laticinios__manteiga')!.ignorar_reposicao, false);
-    assert.equal(itemPrefsAfter.get('higiene__creme_dental')!.excludedFromHouse, false);
+    const manteigaPrefAfter =
+      itemPrefsAfter.get('laticinios__manteiga') ?? itemPrefsAfter.get('pref_manteiga_antiga');
+    assert.equal(manteigaPrefAfter?.excludedFromHouse, true);
+    assert.equal(itemPrefsAfter.get('higiene__creme_dental')?.excludedFromHouse, true);
 
     const legacyPrefsAfter = store.preferencesByUser.get('uid_react')!;
-    assert.equal(legacyPrefsAfter.get('laticinios__manteiga')!.excludedFromHouse, false);
-    assert.equal(legacyPrefsAfter.get('laticinios__manteiga')!.ignorar_reposicao, false);
+    assert.equal(legacyPrefsAfter.get('laticinios__manteiga')?.excludedFromHouse, true);
   });
 
   it('expõe repurchase_probability (0..100), probability_band, house_trip_horizon_days, escada agora_nao, snoozed_until e feedbacks mais recentes primeiro no Espelho do App', () => {
@@ -1219,14 +1199,23 @@ describe('Bloco 5 — Decaimento Natural por Abandono de Consumo (Compra Única 
     assert.ok(shortCycleProb.repurchaseProbability >= 75);
     assert.equal(shortCycleProb.probabilityBand, 'high_certainty');
 
-    // Compra única de ciclo curto (7d) com 35d desde a compra (overdue_cycles = 4.0x, mas < 90d)
+    // Compra única (1 NF) de ciclo 7d com 35d desde a compra (> 2.5 * 7 = 18d) decai para inactive para evitar atraso negativo extremo
     const shortSingleDecay = evaluateBuyNowOverdueDecay({
       daysUntilNext: -28,
       effectiveCycleDays: 7,
       purchaseCount: 1,
       daysSinceLastPurchase: 35,
     });
-    assert.equal(shortSingleDecay.decayedToInactive, false);
+    assert.equal(shortSingleDecay.decayedToInactive, true);
+
+    // Compra única recente dentro da janela <= 2.5x ciclo (15d <= 18d) permanece ativa
+    const recentSingleDecay = evaluateBuyNowOverdueDecay({
+      daysUntilNext: -8,
+      effectiveCycleDays: 7,
+      purchaseCount: 1,
+      daysSinceLastPurchase: 15,
+    });
+    assert.equal(recentSingleDecay.decayedToInactive, false);
   });
 
   it('recorrente (purchase_count >= 2): decai progressivamente entre 2.5x e 4.0x e move para inactive acima de 4.0x (prob <= 5%)', () => {
@@ -1496,7 +1485,7 @@ describe('Regressões da Auditoria de metricas_previsoes (4 anomalias determiní
     assert.equal(activeQuero.urgencyStatus, 'not_needed');
     assert.equal(activeQuero.repurchaseProbability, baselineDistant.repurchaseProbability);
     assert.equal(activeQuero.daysUntilNext, baselineDistant.daysUntilNext);
-    assert.ok(activeQuero.daysUntilNext !== null && activeQuero.daysUntilNext > 20);
+    assert.ok(activeQuero.daysUntilNext !== null && activeQuero.daysUntilNext > 10);
     assert.equal(activeQuero.predictedNextDate, baselineDistant.predictedNextDate);
     assert.equal(activeQuero.estimatedCycleDays, baselineDistant.estimatedCycleDays);
     assert.equal(activeQuero.confidenceReason, baselineDistant.confidenceReason);

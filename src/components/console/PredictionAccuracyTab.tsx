@@ -98,6 +98,7 @@ export function PredictionAccuracyTab({
   const [modeFilter, setModeFilter] = useState<'all' | PredictionCalcModeKey>('all');
   const [anomalyFilter, setAnomalyFilter] = useState<'all' | 'only_anomalies' | PredictionAnomalyCode>('all');
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const [includeTestAccounts, setIncludeTestAccounts] = useState<boolean>(false);
 
   // Inspeção em 1 clique
   const [inspectedRecord, setInspectedRecord] = useState<{
@@ -107,13 +108,17 @@ export function PredictionAccuracyTab({
   } | null>(null);
 
   const loadOverview = useCallback(
-    async (force = false) => {
+    async (force = false, includeTestOverride?: boolean) => {
       setLoading(true);
       setError(null);
       try {
-        const url = force
-          ? '/api/admin/predictions/accuracy-overview?force=1'
-          : '/api/admin/predictions/accuracy-overview';
+        const effectiveIncludeTest =
+          includeTestOverride !== undefined ? includeTestOverride : includeTestAccounts;
+        const params = new URLSearchParams();
+        if (force) params.set('force', '1');
+        if (effectiveIncludeTest) params.set('include_test', '1');
+        const qs = params.toString();
+        const url = `/api/admin/predictions/accuracy-overview${qs ? `?${qs}` : ''}`;
         const res = await fetch(url, { headers: buildAuthHeaders(apiToken, adminEmail) });
         if (res.status === 401 || res.status === 403) {
           await onAuthFailure(res);
@@ -133,7 +138,7 @@ export function PredictionAccuracyTab({
         setLoading(false);
       }
     },
-    [apiToken, adminEmail, onAuthFailure],
+    [apiToken, adminEmail, onAuthFailure, includeTestAccounts],
   );
 
   useEffect(() => {
@@ -264,6 +269,25 @@ export function PredictionAccuracyTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={includeTestAccounts}
+              disabled={loading}
+              onChange={(e) => {
+                const next = e.target.checked;
+                setIncludeTestAccounts(next);
+                setSelectedUid('all');
+              }}
+              className="h-3.5 w-3.5 rounded border-slate-300 text-slate-900 focus:ring-slate-500 cursor-pointer disabled:opacity-50"
+            />
+            <span>Incluir contas de teste</span>
+            {data && !includeTestAccounts && data.summary.excluded_test_users_count > 0 && (
+              <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600 tabular-nums">
+                {data.summary.excluded_test_users_count} oculta(s)
+              </span>
+            )}
+          </label>
           <div className="inline-flex items-center rounded-lg border border-slate-200 bg-white p-0.5 text-xs">
             <button
               type="button"

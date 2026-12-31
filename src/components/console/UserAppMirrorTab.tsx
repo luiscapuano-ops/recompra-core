@@ -128,9 +128,10 @@ export function UserAppMirrorTab({
     'all' | 'buy_now' | 'soon' | 'not_needed' | 'inactive'
   >('all');
 
-  // Controle de nível de perfil do usuário (Automático ou Fixar Nível 1–6)
+  // Controle de nível de perfil do usuário (Automático ou Fixar Nível 1–6) e flag `is_test`
   const [tierSelection, setTierSelection] = useState<string>('auto');
   const [tierSaving, setTierSaving] = useState<boolean>(false);
+  const [isTestSaving, setIsTestSaving] = useState<boolean>(false);
   const [tierMessage, setTierMessage] = useState<{
     kind: 'success' | 'error';
     text: string;
@@ -269,6 +270,44 @@ export function UserAppMirrorTab({
     }
   };
 
+  const handleToggleTestAccount = async (nextIsTest: boolean) => {
+    if (!selectedUid) return;
+    setIsTestSaving(true);
+    setTierMessage(null);
+    try {
+      const res = await fetch(`/api/admin/users/${encodeURIComponent(selectedUid)}/flags`, {
+        method: 'PATCH',
+        headers: {
+          ...buildAuthHeaders(apiToken, adminEmail),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ is_test: nextIsTest }),
+      });
+      const body = (await res.json()) as {
+        ok?: boolean;
+        is_test?: boolean;
+        error?: { message?: string };
+      };
+      if (!res.ok || !body.ok) {
+        throw new Error(body.error?.message || `HTTP ${res.status}`);
+      }
+      setTierMessage({
+        kind: 'success',
+        text: nextIsTest
+          ? 'Usuário marcado como Conta de teste (oculto por padrão no relatório de acurácia).'
+          : 'Marcação de Conta de teste removida (usuário volta a compor métricas de acurácia).',
+      });
+      await Promise.all([loadMirror(selectedUid, true), loadDirectory(true)]);
+    } catch (err) {
+      setTierMessage({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Falha ao atualizar flag de conta de teste.',
+      });
+    } finally {
+      setIsTestSaving(false);
+    }
+  };
+
   const filteredMetrics = useMemo(() => {
     if (!mirrorData) return [];
     const needle = searchTerm.trim().toLowerCase();
@@ -394,6 +433,7 @@ export function UserAppMirrorTab({
               {directory.length === 0 && <option value="">Carregando usuários...</option>}
               {directory.map((u) => (
                 <option key={u.uid} value={u.uid}>
+                  {u.is_test ? '[Teste] ' : ''}
                   {u.tier_profile ? `[N${u.tier_profile.level}] ` : ''}
                   {u.display_name}
                   {u.email && u.email !== u.display_name ? ` (${u.email})` : ''} — {u.uid.slice(0, 12)}
@@ -449,37 +489,55 @@ export function UserAppMirrorTab({
                 </span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  aria-label="Selecionar nível do usuário"
-                  value={tierSelection}
-                  onChange={(e) => setTierSelection(e.target.value)}
-                  disabled={tierSaving}
-                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
-                >
-                  <option value="auto">
-                    Automático (Nível {mirrorData.user.auto_computed_level})
-                  </option>
-                  <option value="1">Fixar Nível 1 — Explorador</option>
-                  <option value="2">Fixar Nível 2 — Casa Configurada</option>
-                  <option value="3">Fixar Nível 3 — 1ª Cotação</option>
-                  <option value="4">Fixar Nível 4 — Casa Ativa</option>
-                  <option value="5">Fixar Nível 5 — Casa Inteligente</option>
-                  <option value="6">Fixar Nível 6 — Premium</option>
-                </select>
-                <button
-                  type="button"
-                  onClick={() => void handleSaveUserTier()}
-                  disabled={tierSaving}
-                  className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
-                >
-                  {tierSaving ? (
-                    <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                  ) : (
-                    <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+              <div className="flex flex-col items-end gap-1.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Selecionar nível do usuário"
+                    value={tierSelection}
+                    onChange={(e) => setTierSelection(e.target.value)}
+                    disabled={tierSaving}
+                    className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
+                  >
+                    <option value="auto">
+                      Automático (Nível {mirrorData.user.auto_computed_level})
+                    </option>
+                    <option value="1">Fixar Nível 1 — Explorador</option>
+                    <option value="2">Fixar Nível 2 — Casa Configurada</option>
+                    <option value="3">Fixar Nível 3 — 1ª Cotação</option>
+                    <option value="4">Fixar Nível 4 — Casa Ativa</option>
+                    <option value="5">Fixar Nível 5 — Casa Inteligente</option>
+                    <option value="6">Fixar Nível 6 — Premium</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveUserTier()}
+                    disabled={tierSaving}
+                    className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 cursor-pointer"
+                  >
+                    {tierSaving ? (
+                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                    )}
+                    Aplicar nível
+                  </button>
+                </div>
+
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={mirrorData.user.is_test === true}
+                    disabled={isTestSaving}
+                    onChange={(e) => void handleToggleTestAccount(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-slate-900 focus:ring-slate-500 cursor-pointer disabled:opacity-50"
+                  />
+                  <span className="font-medium">Conta de teste</span>
+                  {mirrorData.user.is_test && (
+                    <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                      Oculta na acurácia
+                    </span>
                   )}
-                  Aplicar nível
-                </button>
+                </label>
               </div>
             </div>
 

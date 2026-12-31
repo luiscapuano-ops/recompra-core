@@ -1122,15 +1122,9 @@ describe('Catalog Propagation Service (src/services/catalogPropagationService.ts
     assert.equal(savedPurchase?.mercado, 'Mambo');
     assert.equal(savedPurchase?.estabelecimento_original, 'M5-BROOKLIN');
 
+    // Fase 5B: escrita legada em supermarket_depara foi removida
     const deparaDoc = ingestStore.supermarketDepara.get('mambo__sucolargeng300ml');
-    assert.ok(deparaDoc);
-    assert.equal(deparaDoc?.supermercado, 'Mambo');
-    assert.equal(deparaDoc?.catalog_id, '7891000100103');
-    assert.equal(deparaDoc?.categoria_macro, 'Bebidas');
-    assert.equal(deparaDoc?.subcategoria, 'Sucos');
-    assert.equal(deparaDoc?.produto_generico, 'Suco de Laranja');
-    assert.equal(deparaDoc?.product_type_key, 'sucos__suco_de_laranja');
-    assert.equal(deparaDoc?.onde_guardamos_efetivo, 'Geladeira');
+    assert.equal(deparaDoc, undefined);
   });
 
   it('propagateCatalogChangesToUsers normaliza redes, sincroniza 5 níveis por catalog_id/gtin/aliases e remove órfãos/duplicatas em supermarket_depara', async () => {

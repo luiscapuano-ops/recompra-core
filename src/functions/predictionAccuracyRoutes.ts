@@ -36,6 +36,7 @@ export type PredictionAnomalyCode =
 export interface PredictionAccuracyUserRawBundle {
   uid: string;
   displayName: string;
+  isTest?: boolean;
   metricsDocs: Array<Record<string, unknown> & { id: string }>;
   comprasDocs: Array<Record<string, unknown> & { id: string }>;
   expandedItemsDocs: Array<Record<string, unknown> & { id: string }>;
@@ -104,6 +105,8 @@ export interface PredictionAccuracyOverviewPayload {
   cached: boolean;
   summary: {
     active_users_count: number;
+    excluded_test_users_count: number;
+    include_test_accounts: boolean;
     total_metrics: number;
     total_compras: number;
     real_history_count: number;
@@ -129,6 +132,7 @@ export interface PredictionAccuracyOverviewPayload {
   users: Array<{
     uid: string;
     display_name: string;
+    is_test: boolean;
     compras_total: number;
     metrics_total: number;
     real_history_count: number;
@@ -440,6 +444,8 @@ export function buildPredictionAccuracyOverviewPayload(params: {
   bundles: ReadonlyArray<PredictionAccuracyUserRawBundle>;
   now?: Date;
   cached?: boolean;
+  excludedTestUsersCount?: number;
+  includeTestAccounts?: boolean;
 }): PredictionAccuracyOverviewPayload {
   const nowIso = (params.now ?? new Date()).toISOString();
 
@@ -597,6 +603,7 @@ export function buildPredictionAccuracyOverviewPayload(params: {
     usersSummary.push({
       uid: bundle.uid,
       display_name: bundle.displayName,
+      is_test: bundle.isTest === true,
       compras_total: bundle.comprasDocs.length,
       metrics_total: bundle.metricsDocs.length,
       real_history_count: userReal,
@@ -635,6 +642,8 @@ export function buildPredictionAccuracyOverviewPayload(params: {
     cached: params.cached === true,
     summary: {
       active_users_count: params.bundles.filter((b) => b.metricsDocs.length > 0 || b.comprasDocs.length > 0).length,
+      excluded_test_users_count: params.excludedTestUsersCount ?? 0,
+      include_test_accounts: params.includeTestAccounts === true,
       total_metrics: totalMetrics,
       total_compras: totalCompras,
       real_history_count: originCounts.real_history,
@@ -738,6 +747,7 @@ export class FirestorePredictionAccuracyStore implements PredictionAccuracyStore
         return {
           uid,
           displayName,
+          isTest: userData.is_test === true,
           metricsDocs: (metricsSnap?.docs ?? []).map((d) => ({
             id: d.id,
             ...((d.data() as Record<string, unknown> | undefined) ?? {}),
@@ -815,7 +825,10 @@ export function createAdminPredictionAccuracyRouter(deps?: PredictionAccuracyRou
   const cacheTtlMs = deps?.cacheTtlMs ?? PREDICTION_ACCURACY_CACHE_TTL_MS;
   const nowFn = deps?.nowFn ?? (() => new Date());
 
-  let cachedOverview: { expiresAtMs: number; payload: PredictionAccuracyOverviewPayload } | null = null;
+  const cachedOverviewsByKey = new Map<
+    string,
+    { expiresAtMs: number; payload: PredictionAccuracyOverviewPayload }
+  >();
 
   const requireAdminBearer = (req: Request, res: Response, next: NextFunction): void => {
     if (hasVerifiedSuperAdminSession(req)) {
@@ -895,22 +908,56 @@ export function createAdminPredictionAccuracyRouter(deps?: PredictionAccuracyRou
     async (req: Request, res: Response) => {
       try {
         const force = req.query.force === '1' || req.query.force === 'true';
+        const includeTest =
+          req.query.include_test === '1' ||
+          req.query.include_test === 'true' ||
+          req.query.include_test_accounts === '1' ||
+          req.query.include_test_accounts === 'true';
+        const rawUid = typeof req.query.uid === 'string' ? req.query.uid.trim() : '';
+        const filterUid = rawUid && /^[a-zA-Z0-9._:@-]{1,128}$/.test(rawUid) ? rawUid : null;
+        const rawExclude =
+          typeof req.query.exclude_uids === 'string' ? req.query.exclude_uids : '';
+        const excludeUids = Array.from(
+          new Set(
+            rawExclude
+              .split(',')
+              .map((s) => s.trim())
+              .filter((s) => /^[a-zA-Z0-9._:@-]{1,128}$/.test(s)),
+          ),
+        ).sort();
+        const excludeSet = new Set(excludeUids);
+        const cacheKey = `${filterUid ?? '*'}|${excludeUids.join(',')}|${includeTest ? '1' : '0'}`;
+
         const now = nowFn();
-        if (!force && cachedOverview && now.getTime() < cachedOverview.expiresAtMs) {
-          res.status(200).json({ ...cachedOverview.payload, cached: true });
+        const cachedEntry = cachedOverviewsByKey.get(cacheKey);
+        if (!force && cachedEntry && now.getTime() < cachedEntry.expiresAtMs) {
+          res.status(200).json({ ...cachedEntry.payload, cached: true });
           return;
         }
 
-        const bundles = await store.listActiveUserBundles(120);
+        const allBundles = await store.listActiveUserBundles(120);
+        let excludedTestUsersCount = 0;
+        const filteredBundles = allBundles.filter((bundle) => {
+          if (filterUid && bundle.uid !== filterUid) return false;
+          if (excludeSet.has(bundle.uid)) return false;
+          if (!includeTest && bundle.isTest === true) {
+            excludedTestUsersCount += 1;
+            return false;
+          }
+          return true;
+        });
+
         const payload = buildPredictionAccuracyOverviewPayload({
-          bundles,
+          bundles: filteredBundles,
           now,
           cached: false,
+          excludedTestUsersCount,
+          includeTestAccounts: includeTest,
         });
-        cachedOverview = {
+        cachedOverviewsByKey.set(cacheKey, {
           expiresAtMs: now.getTime() + cacheTtlMs,
           payload,
-        };
+        });
         res.status(200).json(payload);
       } catch (err) {
         res.status(500).json({

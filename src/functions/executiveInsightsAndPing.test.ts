@@ -15,6 +15,7 @@ import {
   InMemoryPredictionAccuracyStore,
   type PredictionAccuracyOverviewPayload,
 } from './predictionAccuracyRoutes.ts';
+import { createAdminUserFlagsRouter } from './adminUserFlagsRoutes.ts';
 import {
   EXTERNAL_API_PROVIDERS,
   pingExternalApiProvider,
@@ -496,4 +497,210 @@ test('Ping Pão de Açúcar, St. Marche e Natural da Terra: usam endpoints de pr
   assert.equal(pingNdt.ok, true);
   assert.equal(pingNdt.status, 'online');
 });
+
+test('PATCH /api/admin/users/:uid/flags (fail-closed super_admin) e isolamento de contas is_test na acurácia (?include_test, ?uid, ?exclude_uids)', async () => {
+  const apiToken = 'test-flags-token-2026';
+  const savedFlags = new Map<string, boolean>();
+  const store = new InMemoryPredictionAccuracyStore();
+  store.bundles = [
+    {
+      uid: 'u_real_1',
+      displayName: 'Cliente Real 1',
+      isTest: false,
+      comprasDocs: [{ id: 'c1', data_emissao: '2026-10-01T12:00:00.000Z' }],
+      expandedItemsDocs: [],
+      metricsDocs: [
+        {
+          id: 'leites__leite_integral',
+          product_type_key: 'leites__leite_integral',
+          origem: 'real_history',
+          urgency_status: 'buy_now',
+          ciclo_medio_dias: 14,
+          days_until_next_purchase: 0,
+          last_unit_price: 6,
+          purchase_count: 2,
+        },
+      ],
+    },
+    {
+      uid: 'u_real_2',
+      displayName: 'Cliente Real 2',
+      isTest: false,
+      comprasDocs: [],
+      expandedItemsDocs: [],
+      metricsDocs: [
+        {
+          id: 'limpeza__detergente',
+          product_type_key: 'limpeza__detergente',
+          origem: 'basal_v6',
+          urgency_status: 'not_needed',
+          ciclo_medio_dias: 30,
+          days_until_next_purchase: 15,
+          purchase_count: 0,
+        },
+      ],
+    },
+    {
+      uid: 'u_qa_sandbox',
+      displayName: 'Conta QA Interna',
+      isTest: true,
+      comprasDocs: [],
+      expandedItemsDocs: [],
+      metricsDocs: [
+        {
+          id: 'ovos__ovo_branco',
+          product_type_key: 'ovos__ovo_branco',
+          origem: 'real_history',
+          urgency_status: 'soon',
+          ciclo_medio_dias: 2, // anomalia proposital apenas na conta de teste
+          days_until_next_purchase: 1,
+          last_unit_price: null,
+          purchase_count: 2,
+        },
+      ],
+    },
+  ];
+
+  const app = express();
+  app.use(express.json());
+  const listAdminUsers = async () => [
+    { email: 'LuisCapuano@gmail.com', role: 'super_admin', active: true },
+    { email: 'viewer@recompra.app', role: 'viewer', active: true },
+  ];
+  app.use(
+    '/api/admin',
+    createAdminUserFlagsRouter({
+      apiToken,
+      listAdminUsers,
+      store: {
+        async updateUserFlags({ uid, isTest, nowIso }) {
+          savedFlags.set(uid, isTest);
+          return { uid, is_test: isTest, updated_at: nowIso };
+        },
+      },
+    }),
+  );
+  app.use(
+    '/api/admin',
+    createAdminPredictionAccuracyRouter({
+      store,
+      apiToken,
+      cacheTtlMs: 45_000,
+      listAdminUsers,
+    }),
+  );
+
+  const server = await startTestServer(app);
+  try {
+    // 1. Fail-closed em PATCH /api/admin/users/:uid/flags
+    assert.equal(
+      (
+        await fetch(`${server.baseUrl}/api/admin/users/u_qa_sandbox/flags`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ is_test: true }),
+        })
+      ).status,
+      401,
+    );
+    assert.equal(
+      (
+        await fetch(`${server.baseUrl}/api/admin/users/u_qa_sandbox/flags`, {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${apiToken}`,
+            'X-Admin-Email': 'viewer@recompra.app',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ is_test: true }),
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (
+        await fetch(`${server.baseUrl}/api/admin/users/u_qa_sandbox/flags`, {
+          method: 'PATCH',
+          headers: {
+            Authorization: `Bearer ${apiToken}`,
+            'X-Admin-Email': 'LuisCapuano@gmail.com',
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ is_test: 'sim' }),
+        })
+      ).status,
+      400,
+    );
+
+    const patchOk = await fetch(`${server.baseUrl}/api/admin/users/u_qa_sandbox/flags`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${apiToken}`,
+        'X-Admin-Email': 'LuisCapuano@gmail.com',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ is_test: true }),
+    });
+    assert.equal(patchOk.status, 200);
+    const patchBody = (await patchOk.json()) as { ok: boolean; uid: string; is_test: boolean };
+    assert.equal(patchBody.ok, true);
+    assert.equal(patchBody.uid, 'u_qa_sandbox');
+    assert.equal(patchBody.is_test, true);
+    assert.equal(savedFlags.get('u_qa_sandbox'), true);
+
+    const adminHeaders = {
+      Authorization: `Bearer ${apiToken}`,
+      'X-Admin-Email': 'LuisCapuano@gmail.com',
+    };
+
+    // 2. Acurácia padrão (include_test=0) oculta conta is_test sem contaminar anomalias
+    const defaultRes = await fetch(`${server.baseUrl}/api/admin/predictions/accuracy-overview`, {
+      headers: adminHeaders,
+    });
+    assert.equal(defaultRes.status, 200);
+    const defaultBody = (await defaultRes.json()) as PredictionAccuracyOverviewPayload;
+    assert.equal(defaultBody.summary.include_test_accounts, false);
+    assert.equal(defaultBody.summary.excluded_test_users_count, 1);
+    assert.equal(defaultBody.summary.active_users_count, 2);
+    assert.equal(defaultBody.summary.total_metrics, 2);
+    assert.equal(defaultBody.summary.anomalies_items_count, 0);
+    assert.deepEqual(
+      defaultBody.users.map((u) => u.uid).sort(),
+      ['u_real_1', 'u_real_2'],
+    );
+
+    // 3. ?include_test=1 inclui conta de teste (chave de cache independente)
+    const withTestRes = await fetch(
+      `${server.baseUrl}/api/admin/predictions/accuracy-overview?include_test=1`,
+      { headers: adminHeaders },
+    );
+    const withTestBody = (await withTestRes.json()) as PredictionAccuracyOverviewPayload;
+    assert.equal(withTestBody.summary.include_test_accounts, true);
+    assert.equal(withTestBody.summary.excluded_test_users_count, 0);
+    assert.equal(withTestBody.summary.active_users_count, 3);
+    assert.equal(withTestBody.summary.total_metrics, 3);
+    assert.equal(withTestBody.summary.anomalies_items_count, 1);
+    assert.equal(withTestBody.users.find((u) => u.uid === 'u_qa_sandbox')?.is_test, true);
+
+    // 4. ?uid= filtra um único usuário e ?exclude_uids= exclui usuários selecionados
+    const singleUidRes = await fetch(
+      `${server.baseUrl}/api/admin/predictions/accuracy-overview?uid=u_real_1`,
+      { headers: adminHeaders },
+    );
+    const singleUidBody = (await singleUidRes.json()) as PredictionAccuracyOverviewPayload;
+    assert.equal(singleUidBody.summary.active_users_count, 1);
+    assert.equal(singleUidBody.users[0]?.uid, 'u_real_1');
+
+    const excludeRes = await fetch(
+      `${server.baseUrl}/api/admin/predictions/accuracy-overview?exclude_uids=u_real_2`,
+      { headers: adminHeaders },
+    );
+    const excludeBody = (await excludeRes.json()) as PredictionAccuracyOverviewPayload;
+    assert.equal(excludeBody.summary.active_users_count, 1);
+    assert.equal(excludeBody.users[0]?.uid, 'u_real_1');
+  } finally {
+    await server.close();
+  }
+});
+
 
