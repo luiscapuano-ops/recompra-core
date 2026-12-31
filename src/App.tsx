@@ -1,44 +1,29 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  AlertTriangle,
-  Cloud,
-  Database,
-  Download,
-  FolderTree,
-  KeyRound,
-  Layers,
-  Loader2,
-  Megaphone,
-  Radio,
-  Shield,
-  SlidersHorizontal,
-  Smartphone,
-  Sparkles,
-  Store,
-  Target,
-  Wrench,
-  X,
-} from 'lucide-react';
+import { Megaphone, Smartphone, Target } from 'lucide-react';
 import {
   AdminSessionAuthBar,
   type AdminRbacSessionInfo,
 } from './components/AdminSessionAuthBar.tsx';
 import { AmazonRecomendaAdminCard } from './components/console/AmazonRecomendaAdminCard.tsx';
 import { BasalDayZeroCalibrationPanel } from './components/console/BasalDayZeroCalibrationPanel.tsx';
-import { BluesoftSandboxTab } from './components/console/BluesoftSandboxTab.tsx';
 import { CatalogHealthNetworksTab } from './components/console/CatalogHealthNetworksTab.tsx';
+import {
+  ConsoleTopNav,
+  type PrimaryOperationalTab,
+} from './components/console/ConsoleTopNav.tsx';
 import { ControlPanelTab } from './components/console/ControlPanelTab.tsx';
 import { CurationDeskTab } from './components/console/CurationDeskTab.tsx';
 import { DatabaseExplorerTab } from './components/console/DatabaseExplorerTab.tsx';
 import { EanOracleAndStoreIndexPanel } from './components/console/EanOracleAndStoreIndexPanel.tsx';
+import {
+  EngineeringGovernanceDrawer,
+  type EngineeringDrawerSection,
+  type IntegrationsSubMode,
+} from './components/console/EngineeringGovernanceDrawer.tsx';
 import { FunnelTaxonomyAnalyticsTab } from './components/console/FunnelTaxonomyAnalyticsTab.tsx';
-import { IntegrationsHealthTab } from './components/console/IntegrationsHealthTab.tsx';
 import { MarketingPushesTab } from './components/console/MarketingPushesTab.tsx';
 import { MasterTaxonomyTab } from './components/console/MasterTaxonomyTab.tsx';
-import { OperationsDiagnosticsTab } from './components/console/OperationsDiagnosticsTab.tsx';
 import { PredictionAccuracyTab } from './components/console/PredictionAccuracyTab.tsx';
-import { PromptRegistryTab } from './components/console/PromptRegistryTab.tsx';
-import { RbacGovernanceTab } from './components/console/RbacGovernanceTab.tsx';
 import { UserAppMirrorTab } from './components/console/UserAppMirrorTab.tsx';
 import type {
   CatalogMasterRow,
@@ -50,39 +35,10 @@ import { parseJsonResponseSafe } from './utils/safeApiFetch.ts';
 
 const TOKEN_STORAGE_KEY = 'recompra_admin_api_token';
 
-type PrimaryOperationalTab =
-  | 'ops_networks'
-  | 'catalog_curation'
-  | 'taxonomy_basal'
-  | 'users_showcases';
-
 type OpsNetworksSubView = 'networks_amazon' | 'executive_pulse';
-type CatalogCurationSubView = 'pending_curation' | 'global_catalog' | 'store_sku_index';
+type CatalogCurationSubView = 'pending_curation' | 'global_catalog';
 type TaxonomyBasalSubView = 'canonical_tree' | 'aisle_backfill' | 'coverage_basal';
 type UsersShowcasesSubView = 'user_mirror' | 'receipts_accuracy' | 'discoveries_campaigns';
-type EngineeringDrawerSection = 'prompts' | 'jobs_queue' | 'integrations_explorer' | 'rbac_audit';
-
-const PRIMARY_TABS: ReadonlyArray<{
-  id: PrimaryOperationalTab;
-  label: string;
-  icon: typeof Store;
-}> = [
-  { id: 'ops_networks', label: 'Operação & Redes', icon: Store },
-  { id: 'catalog_curation', label: 'Catálogo & Curadoria', icon: Layers },
-  { id: 'taxonomy_basal', label: 'Taxonomia & Basal', icon: FolderTree },
-  { id: 'users_showcases', label: 'Usuários & Vitrines', icon: Smartphone },
-];
-
-const ENGINEERING_SECTIONS: ReadonlyArray<{
-  id: EngineeringDrawerSection;
-  label: string;
-  icon: typeof Sparkles;
-}> = [
-  { id: 'prompts', label: 'Prompts de IA', icon: Sparkles },
-  { id: 'jobs_queue', label: 'Jobs, Cascata & Fila Zero-Touch', icon: SlidersHorizontal },
-  { id: 'integrations_explorer', label: 'Integrações, Quotas & Explorador Firestore', icon: Radio },
-  { id: 'rbac_audit', label: 'RBAC & Auditoria', icon: Shield },
-];
 
 function readSessionToken(): string {
   try {
@@ -131,9 +87,7 @@ export default function App() {
 
   const [engineeringOpen, setEngineeringOpen] = useState<boolean>(false);
   const [engineeringSection, setEngineeringSection] = useState<EngineeringDrawerSection>('prompts');
-  const [integrationsSubMode, setIntegrationsSubMode] = useState<'apis' | 'sandbox' | 'firestore'>(
-    'apis',
-  );
+  const [integrationsSubMode, setIntegrationsSubMode] = useState<IntegrationsSubMode>('apis');
 
   const [apiToken, setApiToken] = useState<string>(() => readSessionToken());
   const [rbacSession, setRbacSession] = useState<AdminRbacSessionInfo | null>(null);
@@ -154,15 +108,6 @@ export default function App() {
 
   const sessionRole = rbacSession?.role ?? overview?.session.role ?? 'super_admin';
   const isSuperAdmin = sessionRole === 'super_admin';
-
-  useEffect(() => {
-    if (!engineeringOpen) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setEngineeringOpen(false);
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [engineeringOpen]);
 
   const navigateToTab = useCallback(
     (tab: ConsoleTabId) => {
@@ -227,14 +172,14 @@ export default function App() {
           break;
         case 'integrations_health':
           if (isSuperAdmin) {
-            setEngineeringSection('integrations_explorer');
+            setEngineeringSection('integrations_sandbox');
             setIntegrationsSubMode('apis');
             setEngineeringOpen(true);
           }
           break;
         case 'bluesoft_sandbox':
           if (isSuperAdmin) {
-            setEngineeringSection('integrations_explorer');
+            setEngineeringSection('integrations_sandbox');
             setIntegrationsSubMode('sandbox');
             setEngineeringOpen(true);
           }
@@ -553,166 +498,37 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-slate-900">
-      {/* Topo Global — 4 Abas Operacionais + Engenharia (super_admin) + Faixa de Pulso Global */}
-      <header className="sticky top-0 z-30 border-b border-[#E2E8F0] bg-white">
-        <div className="mx-auto max-w-[1440px] px-5">
-          {/* Linha 1: Marca + 4 Abas Primárias + [Engenharia] + Sessão */}
-          <div className="flex flex-wrap items-center justify-between gap-3 py-2.5">
-            <div className="flex items-center gap-4 min-w-0">
-              <button
-                type="button"
-                onClick={() => {
-                  setActivePrimaryTab('ops_networks');
-                  setOpsSubView('networks_amazon');
-                }}
-                className="font-display text-sm font-bold tracking-tight text-slate-900 whitespace-nowrap cursor-pointer hover:text-slate-700"
-              >
-                Recompra Core
-              </button>
-
-              <nav aria-label="Navegação Principal" className="flex items-center gap-1 overflow-x-auto">
-                {PRIMARY_TABS.map((tab) => {
-                  const Icon = tab.icon;
-                  const active = activePrimaryTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => {
-                        setActivePrimaryTab(tab.id);
-                        setEngineeringOpen(false);
-                      }}
-                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-slate-900 text-white'
-                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                      }`}
-                    >
-                      <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{tab.label}</span>
-                      {tab.id === 'catalog_curation' && totalAnomalies > 0 && (
-                        <span
-                          className={`font-mono text-[11px] tabular-nums ${
-                            active ? 'text-amber-300' : 'text-amber-700'
-                          }`}
-                        >
-                          ({totalAnomalies})
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </nav>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              {isSuperAdmin && (
-                <button
-                  type="button"
-                  onClick={() => setEngineeringOpen(true)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                    engineeringOpen
-                      ? 'border-slate-900 bg-slate-900 text-white'
-                      : 'border-[#E2E8F0] bg-white text-slate-700 hover:bg-slate-100 hover:text-slate-900'
-                  }`}
-                >
-                  <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Engenharia</span>
-                  {queueAlertCount > 0 && (
-                    <span className="font-mono text-[11px] text-amber-700 tabular-nums">
-                      ({queueAlertCount})
-                    </span>
-                  )}
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setShowTokenBar((prev) => !prev)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
-                  authError
-                    ? 'border-red-300 bg-red-50 text-red-700'
-                    : 'border-[#E2E8F0] bg-slate-50 text-slate-700 hover:bg-slate-100'
-                }`}
-                title={`${sessionEmail} · ${policyLabel}`}
-              >
-                <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-                <span className="hidden sm:inline">{policyLabel}</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Linha 2: Faixa de Pulso Global compacta em 1 linha (tabular-nums) + Exportar Diagnóstico (.md) */}
-          <div className="flex items-center justify-between gap-4 border-t border-slate-100 py-1.5 text-[11px] text-slate-600 tabular-nums overflow-x-auto">
-            <div className="flex items-center gap-4 whitespace-nowrap">
-              <span
-                className={`inline-flex items-center gap-1 font-medium ${
-                  firestoreOk ? 'text-emerald-700' : 'text-amber-700'
-                }`}
-              >
-                <Cloud className="h-3 w-3" aria-hidden="true" />
-                <span>{firestoreOk ? 'Nuvem ativa' : 'Verificando nuvem'}</span>
-              </span>
-              <span className="text-slate-300">|</span>
-              <span>
-                Redes ativas: <strong className="font-mono text-slate-900">{activeNetworksCount}</strong>
-              </span>
-              <span>
-                Índice SKUs:{' '}
-                <strong className="font-mono text-slate-900">
-                  {(overview?.kpis.cache_4_redes_total ?? 0).toLocaleString('pt-BR')}
-                </strong>
-              </span>
-              <span>
-                Catálogo:{' '}
-                <strong className="font-mono text-slate-900">
-                  {(overview?.kpis.catalog_total ?? 0).toLocaleString('pt-BR')}
-                </strong>
-              </span>
-              <span>
-                Taxonomia ativa:{' '}
-                <strong className="font-mono text-slate-900">{activeTaxonomyNodesCount}</strong> nós
-              </span>
-              <span>
-                Usuários:{' '}
-                <strong className="font-mono text-slate-900">
-                  {overview?.kpis.active_users_count ?? 0}
-                </strong>
-              </span>
-              <button
-                type="button"
-                onClick={() => navigateToTab('curation')}
-                className={`inline-flex items-center gap-1 font-medium cursor-pointer ${
-                  criticalAnomalies > 0
-                    ? 'text-red-700 hover:underline'
-                    : totalAnomalies > 0
-                      ? 'text-amber-700 hover:underline'
-                      : 'text-emerald-700 hover:underline'
-                }`}
-              >
-                <AlertTriangle className="h-3 w-3" aria-hidden="true" />
-                <span>
-                  Anomalias: {criticalAnomalies} críticas / {totalAnomalies} totais
-                </span>
-              </button>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => void handleExportDiagnosticsMd()}
-              disabled={exportingDiagnostics}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[#E2E8F0] bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {exportingDiagnostics ? (
-                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-              ) : (
-                <Download className="h-3 w-3" aria-hidden="true" />
-              )}
-              <span>Exportar Diagnóstico (.md)</span>
-            </button>
-          </div>
-        </div>
-      </header>
+      <ConsoleTopNav
+        activePrimaryTab={activePrimaryTab}
+        onSelectPrimaryTab={(tab) => {
+          setActivePrimaryTab(tab);
+          setEngineeringOpen(false);
+        }}
+        onBrandClick={() => {
+          setActivePrimaryTab('ops_networks');
+          setOpsSubView('networks_amazon');
+          setEngineeringOpen(false);
+        }}
+        isSuperAdmin={isSuperAdmin}
+        engineeringOpen={engineeringOpen}
+        onOpenEngineering={() => setEngineeringOpen(true)}
+        queueAlertCount={queueAlertCount}
+        authError={authError}
+        sessionEmail={sessionEmail}
+        policyLabel={policyLabel}
+        onToggleTokenBar={() => setShowTokenBar((prev) => !prev)}
+        firestoreOk={firestoreOk}
+        activeNetworksCount={activeNetworksCount}
+        storeSkuIndexTotal={overview?.kpis.cache_4_redes_total ?? 0}
+        catalogTotal={overview?.kpis.catalog_total ?? 0}
+        activeTaxonomyNodesCount={activeTaxonomyNodesCount}
+        activeUsersCount={overview?.kpis.active_users_count ?? 0}
+        criticalAnomalies={criticalAnomalies}
+        totalAnomalies={totalAnomalies}
+        onNavigateToTab={navigateToTab}
+        exportingDiagnostics={exportingDiagnostics}
+        onExportDiagnostics={() => void handleExportDiagnosticsMd()}
+      />
 
       {/* Conteúdo Principal */}
       <main className="mx-auto w-full max-w-[1440px] px-5 py-5 space-y-5">
@@ -737,17 +553,17 @@ export default function App() {
           </div>
         )}
 
-        {/* ABA 1 — OPERAÇÃO & REDES */}
+        {/* ABA 1 — REDES & COLETA */}
         {activePrimaryTab === 'ops_networks' && (
           <div className="space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] pb-3">
-              <div className="inline-flex items-center gap-1 rounded-lg bg-slate-200/70 p-1">
+              <div className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white p-0.5 overflow-x-auto">
                 <button
                   type="button"
                   onClick={() => setOpsSubView('networks_amazon')}
-                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  className={`rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     opsSubView === 'networks_amazon'
-                      ? 'bg-white text-slate-900 shadow-xs'
+                      ? 'bg-slate-900 text-white'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -756,9 +572,9 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setOpsSubView('executive_pulse')}
-                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  className={`rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     opsSubView === 'executive_pulse'
-                      ? 'bg-white text-slate-900 shadow-xs'
+                      ? 'bg-slate-900 text-white'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -809,19 +625,23 @@ export default function App() {
         {activePrimaryTab === 'catalog_curation' && (
           <div className="space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] pb-3">
-              <div className="inline-flex items-center gap-1 rounded-lg bg-slate-200/70 p-1 overflow-x-auto">
+              <div className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white p-0.5 overflow-x-auto">
                 <button
                   type="button"
                   onClick={() => setCatalogSubView('pending_curation')}
-                  className={`rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     catalogSubView === 'pending_curation'
-                      ? 'bg-white text-slate-900 shadow-xs'
+                      ? 'bg-slate-900 text-white'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   Pendentes de Curadoria
                   {totalAnomalies > 0 && (
-                    <span className="ml-1.5 font-mono text-[11px] text-amber-700 tabular-nums">
+                    <span
+                      className={`ml-1.5 font-mono text-[11px] tabular-nums ${
+                        catalogSubView === 'pending_curation' ? 'text-amber-300' : 'text-amber-700'
+                      }`}
+                    >
                       ({totalAnomalies})
                     </span>
                   )}
@@ -829,24 +649,13 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setCatalogSubView('global_catalog')}
-                  className={`rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     catalogSubView === 'global_catalog'
-                      ? 'bg-white text-slate-900 shadow-xs'
+                      ? 'bg-slate-900 text-white'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
                   Catálogo Global
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setCatalogSubView('store_sku_index')}
-                  className={`rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
-                    catalogSubView === 'store_sku_index'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Índice de SKUs das Lojas
                 </button>
               </div>
               <span className="text-xs text-slate-500">
@@ -880,22 +689,6 @@ export default function App() {
                 onOpenCurationItem={handleOpenCurationItem}
               />
             )}
-
-            {catalogSubView === 'store_sku_index' && (
-              <DatabaseExplorerTab
-                overview={overview}
-                health={health}
-                loading={loadingOverview}
-                overviewError={overviewError}
-                authError={authError}
-                apiToken={apiToken}
-                initialSubTab="economizar_cache"
-                onAuthFailure={handleAuthFailure}
-                onOpenTokenBar={() => setShowTokenBar(true)}
-                onRefresh={handleRefreshAll}
-                onOpenCurationItem={handleOpenCurationItem}
-              />
-            )}
           </div>
         )}
 
@@ -903,13 +696,13 @@ export default function App() {
         {activePrimaryTab === 'taxonomy_basal' && (
           <div className="space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] pb-3">
-              <div className="inline-flex items-center gap-1 rounded-lg bg-slate-200/70 p-1 overflow-x-auto">
+              <div className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white p-0.5 overflow-x-auto">
                 <button
                   type="button"
                   onClick={() => setTaxonomySubView('canonical_tree')}
-                  className={`rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     taxonomySubView === 'canonical_tree'
-                      ? 'bg-white text-slate-900 shadow-xs'
+                      ? 'bg-slate-900 text-white'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -918,9 +711,9 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setTaxonomySubView('aisle_backfill')}
-                  className={`rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     taxonomySubView === 'aisle_backfill'
-                      ? 'bg-white text-slate-900 shadow-xs'
+                      ? 'bg-slate-900 text-white'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -929,9 +722,9 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setTaxonomySubView('coverage_basal')}
-                  className={`rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     taxonomySubView === 'coverage_basal'
-                      ? 'bg-white text-slate-900 shadow-xs'
+                      ? 'bg-slate-900 text-white'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
@@ -989,41 +782,41 @@ export default function App() {
         {activePrimaryTab === 'users_showcases' && (
           <div className="space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] pb-3">
-              <div className="inline-flex items-center gap-1 rounded-lg bg-slate-200/70 p-1 overflow-x-auto">
+              <div className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white p-0.5 overflow-x-auto">
                 <button
                   type="button"
                   onClick={() => setUsersSubView('user_mirror')}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     usersSubView === 'user_mirror'
-                      ? 'bg-white text-slate-900 shadow-xs'
+                      ? 'bg-slate-900 text-white'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Smartphone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>Espelho do Usuário & Cotação</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setUsersSubView('receipts_accuracy')}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     usersSubView === 'receipts_accuracy'
-                      ? 'bg-white text-slate-900 shadow-xs'
+                      ? 'bg-slate-900 text-white'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  <Target className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Target className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>Notas Fiscais (QR / E-mail) & Acurácia</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setUsersSubView('discoveries_campaigns')}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     usersSubView === 'discoveries_campaigns'
-                      ? 'bg-white text-slate-900 shadow-xs'
+                      ? 'bg-slate-900 text-white'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  <Megaphone className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Megaphone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>Vitrines de Descobertas & Campanhas</span>
                 </button>
               </div>
@@ -1056,165 +849,28 @@ export default function App() {
         )}
       </main>
 
-      {/* GAVETA LATERAL — ENGENHARIA & GOVERNANÇA (restrita a super_admin) */}
-      {engineeringOpen && isSuperAdmin && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end bg-slate-900/40 backdrop-blur-[1px]"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Engenharia e Governança"
-        >
-          <div
-            className="flex h-full w-full max-w-6xl flex-col bg-[#F8FAFC] shadow-2xl border-l border-[#E2E8F0]"
-          >
-            {/* Topo da Gaveta */}
-            <div className="flex items-center justify-between gap-4 border-b border-[#E2E8F0] bg-white px-5 py-3.5">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <Wrench className="h-4 w-4 text-slate-800 shrink-0" aria-hidden="true" />
-                <div>
-                  <h2 className="font-display text-sm font-bold text-slate-900">
-                    Engenharia & Governança
-                  </h2>
-                  <p className="text-[11px] text-slate-500">
-                    Acesso restrito super_admin · {sessionEmail}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setEngineeringOpen(false)}
-                className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>Fechar</span>
-              </button>
-            </div>
-
-            {/* Navegação da Gaveta */}
-            <div className="flex items-center gap-1.5 border-b border-[#E2E8F0] bg-white px-5 py-2 overflow-x-auto">
-              {ENGINEERING_SECTIONS.map((sec) => {
-                const Icon = sec.icon;
-                const active = engineeringSection === sec.id;
-                return (
-                  <button
-                    key={sec.id}
-                    type="button"
-                    onClick={() => setEngineeringSection(sec.id)}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-slate-900 text-white'
-                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{sec.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Corpo da Gaveta */}
-            <div className="flex-1 overflow-y-auto p-5 space-y-5">
-              {engineeringSection === 'prompts' && (
-                <PromptRegistryTab
-                  apiToken={apiToken}
-                  adminEmail={sessionEmail}
-                  onAuthFailure={handleAuthFailure}
-                />
-              )}
-
-              {engineeringSection === 'jobs_queue' && (
-                <OperationsDiagnosticsTab
-                  overview={overview}
-                  health={health}
-                  loadingHealth={loadingHealth}
-                  apiToken={apiToken}
-                  onRefreshAll={handleRefreshAll}
-                  onAuthFailure={handleAuthFailure}
-                />
-              )}
-
-              {engineeringSection === 'integrations_explorer' && (
-                <div className="space-y-4">
-                  <div className="inline-flex items-center gap-1 rounded-lg bg-slate-200/70 p-1">
-                    <button
-                      type="button"
-                      onClick={() => setIntegrationsSubMode('apis')}
-                      className={`rounded-md px-3 py-1.5 text-xs font-semibold cursor-pointer ${
-                        integrationsSubMode === 'apis'
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Saúde de APIs & Quotas
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setIntegrationsSubMode('sandbox')}
-                      className={`rounded-md px-3 py-1.5 text-xs font-semibold cursor-pointer ${
-                        integrationsSubMode === 'sandbox'
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Sandbox Bluesoft / OFF
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setIntegrationsSubMode('firestore')}
-                      className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold cursor-pointer ${
-                        integrationsSubMode === 'firestore'
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <Database className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Explorador Firestore</span>
-                    </button>
-                  </div>
-
-                  {integrationsSubMode === 'apis' && (
-                    <IntegrationsHealthTab
-                      apiToken={apiToken}
-                      adminEmail={sessionEmail}
-                      onAuthFailure={handleAuthFailure}
-                    />
-                  )}
-                  {integrationsSubMode === 'sandbox' && (
-                    <BluesoftSandboxTab
-                      apiToken={apiToken}
-                      onAuthFailure={handleAuthFailure}
-                    />
-                  )}
-                  {integrationsSubMode === 'firestore' && (
-                    <DatabaseExplorerTab
-                      overview={overview}
-                      health={health}
-                      loading={loadingOverview}
-                      overviewError={overviewError}
-                      authError={authError}
-                      apiToken={apiToken}
-                      onAuthFailure={handleAuthFailure}
-                      onOpenTokenBar={() => setShowTokenBar(true)}
-                      onRefresh={handleRefreshAll}
-                      onOpenCurationItem={handleOpenCurationItem}
-                    />
-                  )}
-                </div>
-              )}
-
-              {engineeringSection === 'rbac_audit' && (
-                <RbacGovernanceTab
-                  apiToken={apiToken}
-                  reloadTick={reloadTick}
-                  onAuthFailure={handleAuthFailure}
-                  onUsersChanged={handleRefreshAll}
-                />
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      <EngineeringGovernanceDrawer
+        open={engineeringOpen}
+        isSuperAdmin={isSuperAdmin}
+        onClose={() => setEngineeringOpen(false)}
+        activeSection={engineeringSection}
+        onSelectSection={setEngineeringSection}
+        integrationsSubMode={integrationsSubMode}
+        onSelectIntegrationsSubMode={setIntegrationsSubMode}
+        sessionEmail={sessionEmail}
+        apiToken={apiToken}
+        reloadTick={reloadTick}
+        overview={overview}
+        health={health}
+        loadingOverview={loadingOverview}
+        loadingHealth={loadingHealth}
+        overviewError={overviewError}
+        authError={authError}
+        onAuthFailure={handleAuthFailure}
+        onOpenTokenBar={() => setShowTokenBar(true)}
+        onRefreshAll={handleRefreshAll}
+        onOpenCurationItem={handleOpenCurationItem}
+      />
     </div>
   );
 }
