@@ -186,7 +186,7 @@ test('Fase 2 — dryRun=true audita catálogo e usuários sem gravar nem dispara
               compra_id: 'nf_001',
             },
           },
-          preferencias_itens: {
+          item_preferences: {
             pref_churras: {
               product_type_key: 'carnes_bovinas__cortes_churrasco',
               product_type_label: 'Cortes Nobres / Churrasco',
@@ -304,7 +304,7 @@ test('Fase 2 — dryRun=true audita catálogo e usuários sem gravar nem dispara
   const exp2 = alpha.subcollections.itens_expandidos?.exp_2;
   assert.equal(exp2?.product_type_key, 'vinhos_e_espumantes__vinho_rose');
 
-  const pref = alpha.subcollections.preferencias_itens?.pref_churras;
+  const pref = alpha.subcollections.item_preferences?.pref_churras;
   assert.equal(pref?.product_type_key, 'carnes_bovinas__picanha');
   assert.equal(pref?.custom_cycle_days, 14);
   assert.deepEqual(pref?.favorite_brands, ['Swift Black', 'Maturatta']);

@@ -1429,7 +1429,7 @@ export function createAdminOperationsRouter(deps?: AdminOperationsRouterDeps): R
           safeList(`users/${uid}/compras`, 200),
           safeList(`users/${uid}/itens_expandidos`, 500),
           safeList(`users/${uid}/metricas_previsoes`, 500),
-          safeList(`users/${uid}/preferencias_itens`, 500),
+          safeList(`users/${uid}/item_preferences`, 500),
         ]);
         return {
           compras: uCompras.docs.length,
@@ -1986,37 +1986,9 @@ export function createAdminOperationsRouter(deps?: AdminOperationsRouterDeps): R
       const docs = [...rawDocs].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
       const nowIso = new Date().toISOString();
 
-      // Carrega Taxonomia Mestre uma única vez para o lote (subcategorias + locais canônicos)
-      const masterEntries: Array<{ categoria_macro: string; subcategoria: string }> = [];
-      let validLocations: ReadonlyArray<string> = OFFICIAL_STORAGE_LOCATIONS;
-      try {
-        const masterDoc = await adapter.getCollectionDoc('master_taxonomy', 'config');
-        if (masterDoc && Array.isArray(masterDoc.subcategorias_funcionais)) {
-          for (const entry of masterDoc.subcategorias_funcionais) {
-            if (entry && typeof entry === 'object') {
-              const rec = entry as Record<string, unknown>;
-              if (typeof rec.categoria_macro === 'string' && typeof rec.subcategoria === 'string') {
-                masterEntries.push({
-                  categoria_macro: rec.categoria_macro,
-                  subcategoria: rec.subcategoria,
-                });
-              }
-            }
-          }
-        }
-        if (masterDoc && Array.isArray(masterDoc.locais_canonicos)) {
-          const filtered = masterDoc.locais_canonicos
-            .map(String)
-            .filter((loc) => (OFFICIAL_STORAGE_LOCATIONS as ReadonlyArray<string>).includes(loc));
-          if (filtered.length > 0) {
-            validLocations = filtered;
-          }
-        }
-      } catch {
-        // Segue com mapa canônico oficial quando master_taxonomy não está acessível
-      }
-
-      const subcategoriesByMacro = buildSubcategoriesByMacroMap(masterEntries);
+      // Mapa canônico oficial de taxonomia (coleção legada `master_taxonomy` aposentada)
+      const validLocations: ReadonlyArray<string> = OFFICIAL_STORAGE_LOCATIONS;
+      const subcategoriesByMacro = buildSubcategoriesByMacroMap([]);
 
       let pendingFound = 0;
       let classifiedCount = 0;
@@ -2890,34 +2862,7 @@ export function createAdminOperationsRouter(deps?: AdminOperationsRouterDeps): R
     }
 
     const masterEntries: Array<{ categoria_macro: string; subcategoria: string }> = [];
-    let validLocations: ReadonlyArray<string> = OFFICIAL_STORAGE_LOCATIONS;
-
-    try {
-      const masterDoc = await adapter.getCollectionDoc('master_taxonomy', 'config');
-      if (masterDoc && Array.isArray(masterDoc.subcategorias_funcionais)) {
-        for (const entry of masterDoc.subcategorias_funcionais) {
-          if (entry && typeof entry === 'object') {
-            const rec = entry as Record<string, unknown>;
-            if (typeof rec.categoria_macro === 'string' && typeof rec.subcategoria === 'string') {
-              masterEntries.push({
-                categoria_macro: rec.categoria_macro,
-                subcategoria: rec.subcategoria,
-              });
-            }
-          }
-        }
-      }
-      if (masterDoc && Array.isArray(masterDoc.locais_canonicos)) {
-        const filtered = masterDoc.locais_canonicos
-          .map(String)
-          .filter((loc) => (OFFICIAL_STORAGE_LOCATIONS as ReadonlyArray<string>).includes(loc));
-        if (filtered.length > 0) {
-          validLocations = filtered;
-        }
-      }
-    } catch {
-      // Se master_taxonomy não estiver acessível, segue com o mapa canônico oficial de taxonomy.ts
-    }
+    const validLocations: ReadonlyArray<string> = OFFICIAL_STORAGE_LOCATIONS;
 
     if (parsed.data.subcategorias_por_categoria) {
       for (const [macro, subs] of Object.entries(parsed.data.subcategorias_por_categoria)) {
@@ -3823,77 +3768,18 @@ export function createAdminOperationsRouter(deps?: AdminOperationsRouterDeps): R
   });
 
   // ---------------------------------------------------------------------------
-  // 3. Taxonomia Mestre (`master_taxonomy`)
+  // 3. Taxonomia Mestre (`master_taxonomy` — aposentada; retorna defaults estáticos sem consultar Firestore)
   // ---------------------------------------------------------------------------
   router.get('/master-taxonomy', async (_req: Request, res: Response) => {
-    try {
-      const configDoc = await adapter.getCollectionDoc('master_taxonomy', 'config');
-      if (!configDoc) {
-        const docs = await adapter.listCollectionDocs('master_taxonomy', 10);
-        const fallbackDoc = docs[0] ?? null;
-        if (!fallbackDoc) {
-          const defaultPayload: MasterTaxonomyConfig = {
-            locais_canonicos: [...DEFAULT_CANONICAL_LOCATIONS],
-            subcategorias_funcionais: [],
-            ncm_permitidos: [],
-            ncm_bloqueados: [],
-            updated_at: null,
-            exists: false,
-          };
-          res.json({ ok: true, config: defaultPayload });
-          return;
-        }
-        const locais = Array.isArray(fallbackDoc.locais_canonicos)
-          ? fallbackDoc.locais_canonicos.map(String)
-          : [...DEFAULT_CANONICAL_LOCATIONS];
-        res.json({
-          ok: true,
-          config: {
-            locais_canonicos: locais,
-            subcategorias_funcionais: Array.isArray(fallbackDoc.subcategorias_funcionais)
-              ? fallbackDoc.subcategorias_funcionais
-              : [],
-            ncm_permitidos: Array.isArray(fallbackDoc.ncm_permitidos)
-              ? fallbackDoc.ncm_permitidos.map(String)
-              : [],
-            ncm_bloqueados: Array.isArray(fallbackDoc.ncm_bloqueados)
-              ? fallbackDoc.ncm_bloqueados.map(String)
-              : [],
-            updated_at: typeof fallbackDoc.updated_at === 'string' ? fallbackDoc.updated_at : null,
-            exists: true,
-          },
-        });
-        return;
-      }
-
-      res.json({
-        ok: true,
-        config: {
-          locais_canonicos: Array.isArray(configDoc.locais_canonicos)
-            ? configDoc.locais_canonicos.map(String)
-            : [...DEFAULT_CANONICAL_LOCATIONS],
-          subcategorias_funcionais: Array.isArray(configDoc.subcategorias_funcionais)
-            ? configDoc.subcategorias_funcionais
-            : [],
-          ncm_permitidos: Array.isArray(configDoc.ncm_permitidos)
-            ? configDoc.ncm_permitidos.map(String)
-            : [],
-          ncm_bloqueados: Array.isArray(configDoc.ncm_bloqueados)
-            ? configDoc.ncm_bloqueados.map(String)
-            : [],
-          updated_at: typeof configDoc.updated_at === 'string' ? configDoc.updated_at : null,
-          exists: true,
-        },
-      });
-    } catch (error) {
-      res.status(503).json({
-        ok: false,
-        error: {
-          code: 'FIRESTORE_UNAVAILABLE',
-          message: classifySafeError(error),
-        },
-      });
-    }
+    const defaultPayload: MasterTaxonomyConfig = {
+      locais_canonicos: [...DEFAULT_CANONICAL_LOCATIONS],
+      subcategorias_funcionais: [],
+      ncm_permitidos: [],
+      ncm_bloqueados: [],
+      updated_at: null,
+      exists: false,
+    };
+    res.json({ ok: true, config: defaultPayload });
   });
 
   router.put('/master-taxonomy', async (_req: Request, res: Response) => {
@@ -3908,48 +3794,14 @@ export function createAdminOperationsRouter(deps?: AdminOperationsRouterDeps): R
   });
 
   // ---------------------------------------------------------------------------
-  // 4. Perfis & Permissões RBAC (`app_roles_permissions` e `admin_users`)
+  // 4. Perfis & Permissões RBAC (`app_roles_permissions` aposentada; papéis gerenciados via `admin_users`)
   // ---------------------------------------------------------------------------
   router.get('/rbac/roles', async (_req: Request, res: Response) => {
-    try {
-      const docs = await adapter.listCollectionDocs('app_roles_permissions', 50);
-      const docMap = new Map(docs.map((d) => [d.id, d]));
-
-      const roles: RbacRoleConfig[] = DEFAULT_RBAC_ROLES.map((base) => {
-        const stored = docMap.get(base.role);
-        if (!stored) {
-          return { ...base, updated_at: null };
-        }
-        const storedPerms =
-          stored.permissions && typeof stored.permissions === 'object'
-            ? (stored.permissions as Record<string, unknown>)
-            : {};
-        const mergedPerms: Record<string, boolean> = { ...base.permissions };
-        for (const [k, v] of Object.entries(storedPerms)) {
-          if (typeof v === 'boolean' && /^[a-zA-Z0-9_]+$/.test(k)) {
-            mergedPerms[k] = v;
-          }
-        }
-        return {
-          role: base.role,
-          label: typeof stored.label === 'string' && stored.label.trim() ? stored.label.trim() : base.label,
-          description:
-            typeof stored.description === 'string' ? stored.description : base.description,
-          permissions: mergedPerms,
-          updated_at: typeof stored.updated_at === 'string' ? stored.updated_at : null,
-        };
-      });
-
-      res.json({ ok: true, roles });
-    } catch (error) {
-      res.status(503).json({
-        ok: false,
-        error: {
-          code: 'FIRESTORE_UNAVAILABLE',
-          message: classifySafeError(error),
-        },
-      });
-    }
+    const roles: RbacRoleConfig[] = DEFAULT_RBAC_ROLES.map((base) => ({
+      ...base,
+      updated_at: null,
+    }));
+    res.json({ ok: true, roles });
   });
 
   router.put('/rbac/roles/:role', async (_req: Request, res: Response) => {

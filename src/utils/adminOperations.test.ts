@@ -336,8 +336,8 @@ describe('Admin & Execução — Rotas HTTP /api/admin/* (src/functions/adminOpe
       assert.equal(saveCurRes.status, 200);
       const savedDoc = dbStore.get('global_products_catalog')?.get('7891000100103');
       assert.equal(savedDoc?.manual_override, true);
-      assert.equal(savedDoc?.comodo, 'Despensa/Armário');
-      assert.equal(savedDoc?.onde_guardamos_efetivo, 'Despensa/Armário');
+      assert.equal(savedDoc?.storage_location, 'Despensa/Armário');
+      assert.equal(savedDoc?.category_macro, 'Frios e laticínios');
 
       // 4) Status + Enriquecimento unitário Bluesoft preservando manual_override
       const statusRes = await fetch(`${baseUrl}/api/admin/enrichment/status`, {
@@ -369,7 +369,8 @@ describe('Admin & Execução — Rotas HTTP /api/admin/* (src/functions/adminOpe
       // Confirma que a taxonomia curada permanece intacta após o enriquecimento
       const afterEnrich = dbStore.get('global_products_catalog')?.get('7891000100103');
       assert.equal(afterEnrich?.product_type_key, 'leites_condensados__leite_condensado');
-      assert.equal(afterEnrich?.bluesoft_enriched, true);
+      assert.equal(afterEnrich?.brand, 'NESTLE');
+      assert.equal(afterEnrich?.manual_override, true);
 
       // 5) Auditoria administrativa: lista e marca como resolvido
       const auditRes = await fetch(
@@ -638,7 +639,7 @@ describe('Admin & Execução — Rotas HTTP /api/admin/* (src/functions/adminOpe
       assert.equal(autoBody.summary.skipped_manual_override, 1);
 
       const limaoAfter = dbStore.get('global_products_catalog')?.get('item_pendente_limao');
-      assert.equal(limaoAfter?.categoria_macro, 'Hortifrúti');
+      assert.equal(limaoAfter?.category_macro, 'Hortifrúti');
       assert.equal(limaoAfter?.product_type_key, 'frutas_citricas__limao');
       assert.equal(limaoAfter?.manual_override, false);
 
@@ -984,7 +985,7 @@ describe('Admin & Execução — Rotas HTTP /api/admin/* (src/functions/adminOpe
       });
       assert.equal(badRes.status, 400);
 
-      // Fluxo feliz: recebe subcategoria customizada da master_taxonomy e retorna 5 níveis + cômodo
+      // Fluxo feliz: recebe subcategoria customizada via payload (sem depender da coleção legada master_taxonomy) e retorna 5 níveis + cômodo
       const okRes = await fetch(`${baseUrl}/api/admin/curation/suggest`, {
         method: 'POST',
         headers: authHeaders,
@@ -993,6 +994,9 @@ describe('Admin & Execução — Rotas HTTP /api/admin/* (src/functions/adminOpe
           nome: 'KOMBUCHA GENGIBRE 350ML',
           ean: '7898900000111',
           marca: 'K-VIVA',
+          subcategorias_por_categoria: {
+            Bebidas: ['Kombuchas Artesanais'],
+          },
         }),
       });
       assert.equal(okRes.status, 200);

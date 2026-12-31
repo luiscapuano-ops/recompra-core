@@ -80,14 +80,16 @@ function createMockStore(): GovernanceConsoleStore {
         updated_at: '2026-02-02T11:00:00.000Z',
       },
     ],
-    market_price_cache: [
+    store_sku_index: [
       {
-        id: 'mambo_leite',
-        rede: 'Mambo',
-        descricao: 'Leite Integral 1L',
-        product_type_key: 'leite_integral',
-        preco: 6.49,
-        unidade: 'L',
+        id: 'mambo__1001',
+        network: 'mambo',
+        store_sku_id: '1001',
+        store_product_name: 'Leite Integral 1L',
+        mapped_product_type_key: 'leite_integral',
+        price: 6.49,
+        regular_price: 6.49,
+        in_stock: true,
         created_at: '2026-01-20T09:00:00.000Z',
         updated_at: '2026-02-03T12:00:00.000Z',
       },

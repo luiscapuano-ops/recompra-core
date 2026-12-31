@@ -2058,9 +2058,9 @@ export class FirestoreRecalculateUserStore implements RecalculateUserStore {
     return snap.docs.map((doc) => ({ id: doc.id, ...(doc.data() as Record<string, unknown>) }));
   }
 
-  async listUserPreferences(uid: string): Promise<Array<Record<string, unknown> & { id: string }>> {
-    const snap = await this.db.collection(`users/${uid}/preferencias_itens`).get();
-    return snap.docs.map((doc) => ({ id: doc.id, ...(doc.data() as Record<string, unknown>) }));
+  async listUserPreferences(_uid: string): Promise<Array<Record<string, unknown> & { id: string }>> {
+    // Dual-read legado de `users/{uid}/preferencias_itens` desligado (Bloco 3); fonte oficial única: `users/{uid}/item_preferences`.
+    return [];
   }
 
   async listUserItemPreferences(uid: string): Promise<Array<Record<string, unknown> & { id: string }>> {

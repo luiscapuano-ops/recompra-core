@@ -1400,7 +1400,6 @@ async function readSafetyNetUserSnapshotsFromFirestore(
         dueSnoozeSnap,
         latestFeedbackDoc,
         latestItemPrefDoc,
-        latestLegacyPrefDoc,
       ] = await Promise.all([
         userRef.collection('household_profile').doc('current').get().catch(() => null),
         userRef
@@ -1423,11 +1422,6 @@ async function readSafetyNetUserSnapshotsFromFirestore(
           'createdAt',
         ]),
         readLatestTimestampDoc(userRef.collection('item_preferences'), ['updatedAt', 'updated_at']),
-        readLatestTimestampDoc(userRef.collection('preferencias_itens'), [
-          'updatedAt',
-          'updated_at',
-          'dataAtualizacao',
-        ]),
       ]);
 
       const profileData = profileSnap?.exists
@@ -1466,9 +1460,6 @@ async function readSafetyNetUserSnapshotsFromFirestore(
       const latestPreferenceAt = Math.max(
         extractSafetyNetTimestampMs(latestItemPrefDoc?.updatedAt) ?? 0,
         extractSafetyNetTimestampMs(latestItemPrefDoc?.updated_at) ?? 0,
-        extractSafetyNetTimestampMs(latestLegacyPrefDoc?.updatedAt) ?? 0,
-        extractSafetyNetTimestampMs(latestLegacyPrefDoc?.updated_at) ?? 0,
-        extractSafetyNetTimestampMs(latestLegacyPrefDoc?.dataAtualizacao) ?? 0,
       );
 
       const latestMetricRecalculatedAt = Math.max(

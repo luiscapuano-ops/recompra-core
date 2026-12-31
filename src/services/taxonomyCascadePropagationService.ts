@@ -26,7 +26,6 @@ import { PRODUCT_TAXONOMY_COLLECTION } from './taxonomyCommercialEnricher.ts';
 
 export type UserSubcollectionName =
   | 'itens_expandidos'
-  | 'preferencias_itens'
   | 'item_preferences'
   | 'shopping_lists';
 
@@ -911,12 +910,10 @@ export async function runTaxonomyCascadePropagation(
   for (const uid of targetUserIds) {
     const [
       expandedDocs,
-      prefItensDocs,
       itemPrefDocs,
       shoppingListsDocs,
     ] = await Promise.all([
       store.listUserSubcollectionDocs(uid, 'itens_expandidos'),
-      store.listUserSubcollectionDocs(uid, 'preferencias_itens'),
       store.listUserSubcollectionDocs(uid, 'item_preferences'),
       store.listUserSubcollectionDocs(uid, 'shopping_lists'),
     ]);
@@ -1109,13 +1106,12 @@ export async function runTaxonomyCascadePropagation(
       }
     }
 
-    // 2B) `users/{uid}/preferencias_itens` e `users/{uid}/item_preferences`
+    // 2B) `users/{uid}/item_preferences` (fonte oficial única de preferências de itens)
     // Preserva 100% de overrides de recorrência, ciclos customizados e marcas favoritas (merge: true)
     const prefCollections: Array<{
-      name: 'preferencias_itens' | 'item_preferences';
+      name: 'item_preferences';
       docs: Array<Record<string, unknown> & { id: string }>;
     }> = [
-      { name: 'preferencias_itens', docs: prefItensDocs },
       { name: 'item_preferences', docs: itemPrefDocs },
     ];
 
@@ -1345,7 +1341,7 @@ export async function runTaxonomyCascadePropagation(
       uid,
       itens_expandidos_scanned: expandedDocs.length,
       itens_expandidos_updated: itensUpdated,
-      preferencias_scanned: prefItensDocs.length + itemPrefDocs.length,
+      preferencias_scanned: itemPrefDocs.length,
       preferencias_updated: prefsUpdated,
       lists_and_favorites_scanned: shoppingListsDocs.length,
       lists_and_favorites_updated: listsUpdated,

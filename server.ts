@@ -18,9 +18,6 @@ import {
   createMobileTaxonomyCommercialRouter,
 } from './src/functions/taxonomyCommercialRoutes.ts';
 import {
-  createAdminMarketPriceCacheRouter,
-} from './src/functions/marketPriceCacheRoutes.ts';
-import {
   createCleanHealthHandler,
   createCleanHealthOptionsHandler,
 } from './src/functions/health.ts';
@@ -383,7 +380,6 @@ async function createServer(): Promise<void> {
     createInternalPipelineRouter({ zeroTouchQueueStore: sharedZeroTouchQueueStore }),
   );
   app.use('/api/internal/pipeline', createInternalNfInboxRouter());
-  app.use('/api/admin/market-cache', createAdminMarketPriceCacheRouter());
   const mobileTaxonomyRouter = createMobileTaxonomyCommercialRouter();
   app.use('/api/taxonomy', mobileTaxonomyRouter);
   app.use('/api/core/taxonomy', mobileTaxonomyRouter);
