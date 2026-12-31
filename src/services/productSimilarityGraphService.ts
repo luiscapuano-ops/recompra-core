@@ -1186,7 +1186,6 @@ export async function rebuildProductSimilarityGraph(
   options?: RebuildSimilarityGraphOptions,
   deps?: { store?: ProductSimilarityGraphStore },
 ): Promise<RebuildSimilarityGraphResult> {
-  const store = deps?.store ?? new FirestoreProductSimilarityGraphStore();
   const dryRun = options?.dryRun === true;
   const maxEdgesPerSource = Math.max(
     1,
@@ -1195,6 +1194,31 @@ export async function rebuildProductSimilarityGraph(
   const filterKey = options?.productTypeKey?.trim().toLowerCase() || null;
   const nowIso = options?.nowIso ?? new Date().toISOString();
 
+  // Onda 3B: `product_similarity_edges` aposentada — evita varredura (~1.222 leituras) no Firestore em produção.
+  if (!deps?.store) {
+    return {
+      ok: true,
+      dry_run: true,
+      total_catalog_scanned: 0,
+      eligible_products: 0,
+      skipped_not_ready: 0,
+      skipped_invalid_key: 0,
+      skipped_composite_kit: 0,
+      taxonomy_nodes_with_edges: 0,
+      source_products_with_edges: 0,
+      edges_created_or_updated: 0,
+      edges_deleted_stale: 0,
+      feedback_preserved_count: 0,
+      relation_breakdown: {
+        exact_equivalent: 0,
+        size_variant: 0,
+        attribute_fallback: 0,
+      },
+      executed_at: nowIso,
+    };
+  }
+
+  const store = deps.store;
   const [catalogProducts, activeTaxonomyKeys, existingEdges] = await Promise.all([
     store.listCatalogProducts(),
     store.listActiveTaxonomyKeys(),

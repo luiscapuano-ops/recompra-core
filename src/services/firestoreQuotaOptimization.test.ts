@@ -50,6 +50,10 @@ import {
 } from '../functions/adminOperations.ts';
 import { InMemoryTaxonomyCascadePropagationStore } from './taxonomyCascadePropagationService.ts';
 import { InMemoryZeroTouchQueueStore } from './zeroTouchQueueService.ts';
+import { createCoreHttpRouter } from '../functions/http.ts';
+import { createMarketPriceCacheRouter } from '../functions/marketPriceCacheRoutes.ts';
+import { createIntelligenceRouter } from '../functions/intelligenceRoutes.ts';
+import type { ProductTaxonomyStore } from './taxonomyCommercialEnricher.ts';
 
 function makeSkuRecord(overrides: Partial<StoreSkuIndexRecord> = {}): StoreSkuIndexRecord {
   return {
@@ -1011,5 +1015,106 @@ test('Onda 3 (Anti-504): POST /store-ean-index/sync exige 1 rede por chamada e P
     assert.equal(body.enqueued_recalc_job_ids.length, 1);
   } finally {
     await new Promise<void>((resolve) => adminServer.close(() => resolve()));
+  }
+});
+
+test('Onda 3B: rotas aposentadas retornam 410 Gone e /api/intelligence/price-benchmarks exige uid no Firebase JWT sem exigir product_type_key', async () => {
+  let receivedMarketCacheKeys: ReadonlyArray<string> | undefined;
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api/core', createCoreHttpRouter());
+  app.use(
+    '/api/market-cache',
+    createMarketPriceCacheRouter({
+      verifyFirebaseIdToken: async (tok) => (tok === 'uid-1-tok' ? { uid: 'uid_1' } : null),
+    }),
+  );
+  const mockTaxonomyStore: ProductTaxonomyStore = {
+    listTaxonomyNodes: async () => [],
+    getTaxonomyNode: async () => null,
+    saveTaxonomyNode: async () => undefined,
+    listCatalogSummary: async () => [],
+  };
+
+  app.use(
+    '/api/intelligence',
+    createIntelligenceRouter({
+      taxonomyStore: mockTaxonomyStore,
+      verifyFirebaseIdToken: async (tok) =>
+        tok === 'uid-1-tok' ? { uid: 'uid_1', email: 'u1@recompra.app' } : null,
+      store: {
+        async listUserPurchases(opts) {
+          return opts?.uid === 'uid_1'
+            ? [
+                {
+                  id: 'c_1',
+                  uid: 'uid_1',
+                  supermercado: 'Mambo',
+                  data_emissao: '2026-12-20T10:00:00.000Z',
+                  itens: [
+                    {
+                      descricao_original: 'CAFE PILAO 500G',
+                      product_type_key: 'cafes__cafe_moido',
+                      valorUnitario: 20,
+                      unidade_efetiva: 'UN',
+                    },
+                  ],
+                },
+              ]
+            : [];
+        },
+        async listMarketPriceCache(_limit, opts) {
+          receivedMarketCacheKeys = opts?.productTypeKeys;
+          return [];
+        },
+        async listGlobalCatalog() {
+          return [];
+        },
+      },
+    }),
+  );
+
+  const server = await new Promise<import('node:http').Server>((resolve) => {
+    const s = app.listen(0, () => resolve(s));
+  });
+  try {
+    const { port } = server.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    for (const path of ['/api/core/ingest-preview', '/api/core/reprocess', '/api/core/urgency-evaluate']) {
+      const res = await fetch(`${baseUrl}${path}`, { method: 'POST' });
+      assert.equal(res.status, 410, `${path} deve retornar 410`);
+    }
+
+    const mcGet = await fetch(`${baseUrl}/api/market-cache/offers`, {
+      headers: { Authorization: 'Bearer uid-1-tok' },
+    });
+    assert.equal(mcGet.status, 410);
+    const mcPost = await fetch(`${baseUrl}/api/market-cache/offers`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer uid-1-tok', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ offers: [] }),
+    });
+    assert.equal(mcPost.status, 410);
+
+    // Firebase JWT sem ?uid=... -> 400
+    const missingUid = await fetch(`${baseUrl}/api/intelligence/price-benchmarks`, {
+      headers: { Authorization: 'Bearer uid-1-tok' },
+    });
+    assert.equal(missingUid.status, 400);
+
+    // Firebase JWT com ?uid=uid_1 e SEM product_type_key -> 200 e lookup escopado pelas chaves do usuário
+    const uidOnly = await fetch(`${baseUrl}/api/intelligence/price-benchmarks?uid=uid_1`, {
+      headers: { Authorization: 'Bearer uid-1-tok' },
+    });
+    assert.equal(uidOnly.status, 200);
+    const uidBody = (await uidOnly.json()) as { ok: boolean; benchmarks: Array<{ product_type_key: string }> };
+    assert.equal(uidBody.ok, true);
+    assert.equal(uidBody.benchmarks.length, 1);
+    assert.equal(uidBody.benchmarks[0]?.product_type_key, 'cafes__cafe_moido');
+    assert.deepEqual(receivedMarketCacheKeys, ['cafes__cafe_moido']);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

@@ -386,6 +386,17 @@ async function createServer(): Promise<void> {
   app.use('/api/v1/taxonomy', mobileTaxonomyRouter);
   app.use('/api/intelligence', createIntelligenceRouter());
 
+  const retiredMarketCacheHandler = (_req: Request, res: Response): void => {
+    res.status(410).json({
+      ok: false,
+      error: {
+        code: 'GONE',
+        message: 'Rota aposentada: /api/market-cache/offers foi substituída pelo fluxo unificado de cotação.',
+      },
+    });
+  };
+  app.all(['/api/market-cache/offers', '/api/core/market-cache/offers'], retiredMarketCacheHandler);
+
   // Handler final específico para qualquer /api/* inexistente ANTES do Vite/SPA (nunca retorna HTML)
   const apiNotFoundHandler = (req: Request, res: Response): void => {
     res.status(404).json({

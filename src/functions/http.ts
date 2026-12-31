@@ -1178,7 +1178,17 @@ export function createCoreHttpRouter(deps?: HttpHandlerDeps): Router {
 
   const userSignal = createUserSignalHandler(deps);
 
+  const sendRetiredCoreRoute = (req: Request, res: Response): void => {
+    applyUserSignalCorsHeaders(req, res, deps?.allowedOrigins);
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    sendError(res, 410, 'GONE', `Rota aposentada nesta versão do Recompra Core: ${req.path}.`);
+  };
+
   router.get('/health', createHealthHandler());
+  router.all(['/ingest-preview', '/reprocess', '/urgency-evaluate'], sendRetiredCoreRoute);
   router.options('/ingest-purchase', ingestPurchase);
   router.post('/ingest-purchase', ingestPurchase);
   router.options('/recalculate-user', recalculateUser);

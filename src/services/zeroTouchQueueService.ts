@@ -1011,16 +1011,17 @@ export class FirestoreZeroTouchQueueStore implements ZeroTouchQueueStore {
     input?: EnqueueSimilarityGraphJobInput,
     options?: { now?: Date },
   ): Promise<ZeroTouchJobRecord> {
+    // Onda 3B: `product_similarity_edges` e `SIMILARITY_GRAPH_JOB_ID` desativados (no-op sem escrita/leitura).
     const now = options?.now ?? new Date();
-    const ref = this.db.collection(PIPELINE_JOBS_COLLECTION).doc(SIMILARITY_GRAPH_JOB_ID);
-
-    return this.db.runTransaction(async (tx) => {
-      const snap = await tx.get(ref);
-      const existing = snap.exists ? ((snap.data() as ZeroTouchJobRecord) ?? null) : null;
-      const next = mergeSimilarityGraphJobState(existing, input, now);
-      tx.set(ref, next);
-      return next;
-    });
+    const nowIso = now.toISOString();
+    const base = mergeSimilarityGraphJobState(null, input, now);
+    return {
+      ...base,
+      status: 'completed',
+      requeue_requested: false,
+      completed_at: nowIso,
+      last_result_summary: buildEmptyExecutionSummary(nowIso),
+    };
   }
 
   async rescheduleNfceRetryJob(
@@ -1728,46 +1729,14 @@ export async function drainZeroTouchQueue(
       continue;
     }
 
-    if (job.job_type === 'similarity_graph_rebuild') {
-      // Coleção `product_similarity_edges` aposentada (Fase A): conclui job legado em no-op
-      // sem recriar documentos no Firestore (mantém hook opcional apenas se injetado em testes).
-      const payload = job.similarity_graph;
+    if (job.id === SIMILARITY_GRAPH_JOB_ID || job.job_type === 'similarity_graph_rebuild') {
+      // Onda 3B: `product_similarity_edges` aposentada e job `SIMILARITY_GRAPH_JOB_ID` curto-circuitado em no-op (0 leituras).
       try {
-        let graphRes: RebuildSimilarityGraphResult = {
-          ok: true,
-          dry_run: true,
-          total_catalog_scanned: 0,
-          eligible_products: 0,
-          skipped_not_ready: 0,
-          skipped_invalid_key: 0,
-          skipped_composite_kit: 0,
-          taxonomy_nodes_with_edges: 0,
-          source_products_with_edges: 0,
-          edges_created_or_updated: 0,
-          edges_deleted_stale: 0,
-          feedback_preserved_count: 0,
-          relation_breakdown: {
-            exact_equivalent: 0,
-            size_variant: 0,
-            attribute_fallback: 0,
-          },
-          executed_at: nowFn().toISOString(),
-        };
-        if (deps?.runSimilarityGraphRebuild) {
-          const rebuildOptions: RebuildSimilarityGraphOptions = {
-            dryRun: false,
-            productTypeKey: payload?.product_type_key ?? null,
-            maxEdgesPerSource: payload?.max_edges_per_source ?? DEFAULT_MAX_EDGES_PER_SOURCE,
-            nowIso: nowFn().toISOString(),
-          };
-          graphRes = await deps.runSimilarityGraphRebuild(rebuildOptions);
-        }
-
         const summary: ZeroTouchExecutionSummary = {
           ...buildEmptyExecutionSummary(nowFn().toISOString()),
-          similarity_graph_nodes: graphRes.taxonomy_nodes_with_edges,
-          similarity_graph_edges: graphRes.edges_created_or_updated,
-          similarity_graph_sources: graphRes.source_products_with_edges,
+          similarity_graph_nodes: 0,
+          similarity_graph_edges: 0,
+          similarity_graph_sources: 0,
         };
 
         await queueStore.completeJob(job.id, summary, nowFn());

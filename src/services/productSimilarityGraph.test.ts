@@ -402,10 +402,9 @@ test('3. Teto máximo de 10 substitutos por source_product_id e preservação de
   assert.equal(edgeAfterRebuild.feedback.rejected, 0);
 });
 
-test('4. GET /api/products/similar exige Bearer Firebase ID Token e retorna ofertas enriquecidas com R$/kg', async () => {
+test('4. GET /api/products/similar retorna 410 Gone após aposentadoria da Onda 3B', async () => {
   const fixture = buildTestCatalogFixture();
   const store = new InMemoryProductSimilarityGraphStore(fixture);
-  await rebuildProductSimilarityGraph({ dryRun: false }, { store });
 
   const app = express();
   app.use(express.json());
@@ -419,55 +418,16 @@ test('4. GET /api/products/similar exige Bearer Firebase ID Token e retorna ofer
   );
 
   await withExpressServer(app, async (baseUrl) => {
-    // Sem token -> 401
-    const unauthRes = await fetch(`${baseUrl}/api/products/similar?product_id=prod_req_light_200`);
-    assert.equal(unauthRes.status, 401);
-
-    // Token inválido -> 401
-    const badTokRes = await fetch(`${baseUrl}/api/products/similar?product_id=prod_req_light_200`, {
-      headers: { Authorization: 'Bearer invalid-token' },
-    });
-    assert.equal(badTokRes.status, 401);
-
-    // Consulta por EAN autenticado -> 200 com ofertas ativas e R$/kg
-    const okRes = await fetch(`${baseUrl}/api/products/similar?ean=7890001000011&limit=4`, {
+    const goneRes = await fetch(`${baseUrl}/api/products/similar?ean=7890001000011&limit=4`, {
       headers: { Authorization: 'Bearer valid-mobile-token' },
     });
-    assert.equal(okRes.status, 200);
-    const body = (await okRes.json()) as {
+    assert.equal(goneRes.status, 410);
+    const body = (await goneRes.json()) as {
       ok: boolean;
-      source_product: { id: string; normalized_quantity: { value: number; unit: string } };
-      items: Array<{
-        target_product_id: string;
-        relation_type: string;
-        similarity_score: number;
-        size_ratio: number | null;
-        best_offer: { rede: string; effective_price: number; unit_price: number; unit_price_label: string } | null;
-      }>;
+      error?: { code?: string };
     };
-    assert.equal(body.ok, true);
-    assert.equal(body.source_product.id, 'prod_req_light_200');
-    assert.deepEqual(body.source_product.normalized_quantity, { value: 200, unit: 'g' });
-    assert(body.items.length >= 2);
-
-    // Ordenação decrescente por similarity_score
-    for (let i = 1; i < body.items.length; i += 1) {
-      assert(body.items[i - 1]!.similarity_score >= body.items[i]!.similarity_score);
-    }
-
-    // Oferta ativa de R$ 8,50 / 200g => R$ 42,50/kg
-    const firstItem = body.items[0]!;
-    assert.equal(firstItem.target_product_id, 'prod_req_light_200_beta');
-    assert(firstItem.best_offer);
-    assert.equal(firstItem.best_offer.rede, 'Mambo');
-    assert.equal(firstItem.best_offer.unit_price, 42.5);
-    assert.equal(firstItem.best_offer.unit_price_label, 'R$/kg');
-
-    // Oferta indisponível não deve aparecer
-    const tradItem = body.items.find((i) => i.target_product_id === 'prod_req_trad_200_alfa');
-    if (tradItem) {
-      assert.equal(tradItem.best_offer, null);
-    }
+    assert.equal(body.ok, false);
+    assert.equal(body.error?.code, 'GONE');
   });
 });
 
@@ -564,7 +524,7 @@ test('5. POST /api/core/user-signal aceita similar_accepted/similar_rejected sem
   assert.equal(JSON.stringify(Array.from(store.catalog.entries())), catalogBeforeSnapshot);
 });
 
-test('6. POST /api/admin/similarity-graph/rebuild exige super_admin RBAC e suporta fila pipeline_jobs + daily pipeline', async () => {
+test('6. POST /api/admin/similarity-graph/rebuild mantém RBAC e retorna 410 Gone + SIMILARITY_GRAPH_JOB_ID curto-circuitado', async () => {
   const fixture = buildTestCatalogFixture();
   const store = new InMemoryProductSimilarityGraphStore(fixture);
   const queueStore = new InMemoryZeroTouchQueueStore();
@@ -601,8 +561,8 @@ test('6. POST /api/admin/similarity-graph/rebuild exige super_admin RBAC e supor
     });
     assert.equal(curadorRes.status, 403);
 
-    // Super admin -> 200 rebuild direto
-    const directRes = await fetch(`${baseUrl}/api/admin/similarity-graph/rebuild`, {
+    // Super admin -> 410 Gone (job e rota aposentados na Onda 3B)
+    const goneRes = await fetch(`${baseUrl}/api/admin/similarity-graph/rebuild`, {
       method: 'POST',
       headers: {
         Authorization: 'Bearer admin-secret-token',
@@ -611,46 +571,36 @@ test('6. POST /api/admin/similarity-graph/rebuild exige super_admin RBAC e supor
       },
       body: JSON.stringify({ dry_run: false }),
     });
-    assert.equal(directRes.status, 200);
-    const directBody = (await directRes.json()) as {
-      ok: boolean;
-      edges_created_or_updated: number;
-    };
-    assert.equal(directBody.ok, true);
-    assert(directBody.edges_created_or_updated > 0);
-
-    // Super admin com enqueue: true -> 202 e drena via pipeline_jobs
-    const enqueueRes = await fetch(`${baseUrl}/api/admin/similarity-graph/rebuild`, {
-      method: 'POST',
-      headers: {
-        Authorization: 'Bearer admin-secret-token',
-        'X-Admin-Email': 'super@recompra.app',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ enqueue: true }),
-    });
-    assert.equal(enqueueRes.status, 202);
-    const enqueueBody = (await enqueueRes.json()) as {
-      ok: boolean;
-      enqueued: boolean;
-      job_id: string;
-      job_type: string;
-    };
-    assert.equal(enqueueBody.enqueued, true);
-    assert.equal(enqueueBody.job_id, SIMILARITY_GRAPH_JOB_ID);
-    assert.equal(enqueueBody.job_type, 'similarity_graph_rebuild');
+    assert.equal(goneRes.status, 410);
+    const goneBody = (await goneRes.json()) as { ok: boolean; error?: { code?: string } };
+    assert.equal(goneBody.ok, false);
+    assert.equal(goneBody.error?.code, 'GONE');
   });
 
-  // Drena o job enfileirado via drainZeroTouchQueue
+  // Job legado SIMILARITY_GRAPH_JOB_ID em fila drena como no-op (0 leituras/arestas)
+  await queueStore.enqueueSimilarityGraphRebuildJob({});
   const drainRes = await drainZeroTouchQueue(
     { force: true, limit: 10 },
-    { queueStore, similarityGraphStore: store },
+    {
+      queueStore,
+      similarityGraphStore: store,
+      runSimilarityGraphRebuild: async () => {
+        throw new Error('Não deve executar rebuildProductSimilarityGraph quando curto-circuitado');
+      },
+    },
   );
   assert.equal(drainRes.completed_count, 1);
+  assert.equal(drainRes.jobs[0]?.job_id, SIMILARITY_GRAPH_JOB_ID);
   assert.equal(drainRes.jobs[0]?.job_type, 'similarity_graph_rebuild');
-  assert((drainRes.jobs[0]?.summary?.similarity_graph_edges ?? 0) > 0);
+  assert.equal(drainRes.jobs[0]?.summary?.similarity_graph_edges ?? 0, 0);
 
-  // Verifica acoplamento idempotente no daily pipeline (masterPipelineOrchestrator)
+  // Sem store injetado, rebuildProductSimilarityGraph também faz short-circuit com 0 leituras
+  const prodShortCircuit = await rebuildProductSimilarityGraph({ dryRun: false });
+  assert.equal(prodShortCircuit.ok, true);
+  assert.equal(prodShortCircuit.total_catalog_scanned, 0);
+  assert.equal(prodShortCircuit.edges_created_or_updated, 0);
+
+  // Verifica que o daily pipeline não dispara reconstrução do grafo de similaridade
   const pipelineStore = new InMemoryPipelineOrchestratorStore();
   const runRecord = await runFullPipeline(
     { trigger: 'daily_cron' },
@@ -750,6 +700,5 @@ test('6. POST /api/admin/similarity-graph/rebuild exige super_admin RBAC e supor
     },
   );
   assert.equal(runRecord.status, 'ok');
-  assert.equal(runRecord.summary.similarity_graph_nodes, 2);
-  assert(Number(runRecord.summary.similarity_graph_edges) > 0);
+  assert.equal(runRecord.summary.similarity_graph_edges ?? 0, 0);
 });

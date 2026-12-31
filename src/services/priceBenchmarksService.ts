@@ -618,14 +618,8 @@ export async function computePriceBenchmarks(
   const includeStaleCache = params.includeStaleCache !== false;
   const maxBenchmarks = Math.max(1, Math.min(500, params.limit ?? 200));
 
-  const [purchases, cacheDocs, catalogDocs, taxonomyNodes] = await Promise.all([
+  const [purchases, catalogDocs, taxonomyNodes] = await Promise.all([
     store.listUserPurchases({ uid: params.uid }).catch(() => []),
-    store
-      .listMarketPriceCache(1500, {
-        productTypeKeys: params.productTypeKeys,
-        network: params.network,
-      })
-      .catch(() => []),
     store.listGlobalCatalog(2000).catch(() => []),
     taxonomyStore.listTaxonomyNodes(1500).catch(() => []),
   ]);
@@ -652,6 +646,46 @@ export async function computePriceBenchmarks(
       catalogPtkById.set(gtin, entry);
     }
   }
+
+  const explicitProductTypeKeys =
+    params.productTypeKeys && params.productTypeKeys.length > 0
+      ? params.productTypeKeys
+      : undefined;
+
+  let effectiveCacheKeys: ReadonlyArray<string> | undefined = explicitProductTypeKeys;
+  if (!effectiveCacheKeys && params.uid) {
+    const derivedKeys = new Set<string>();
+    for (const purchase of purchases) {
+      const rawItems = Array.isArray(purchase.itens)
+        ? purchase.itens
+        : Array.isArray(purchase.items)
+          ? purchase.items
+          : [];
+      for (const rawItem of rawItems) {
+        if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) continue;
+        const item = rawItem as Record<string, unknown>;
+        let ptk = readStr(item, ['product_type_key', 'productTypeKey']).toLowerCase();
+        if (!ptk || !isValidCanonicalProductTypeKey(ptk)) {
+          const catId = readStr(item, ['catalog_id', 'catalog_doc_id', 'gtin_valido', 'gtin', 'ean']);
+          ptk = (catId ? catalogPtkById.get(catId)?.ptk : undefined) ?? '';
+        }
+        if (ptk && isValidCanonicalProductTypeKey(ptk)) {
+          derivedKeys.add(ptk);
+        }
+      }
+    }
+    effectiveCacheKeys = Array.from(derivedKeys);
+  }
+
+  const cacheDocs =
+    params.uid && effectiveCacheKeys && effectiveCacheKeys.length === 0
+      ? []
+      : await store
+          .listMarketPriceCache(1500, {
+            productTypeKeys: effectiveCacheKeys,
+            network: params.network,
+          })
+          .catch(() => []);
 
   const rawByKey = new Map<string, RawObservation[]>();
   const pushObservation = (obs: RawObservation) => {

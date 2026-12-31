@@ -486,8 +486,8 @@ export class InMemoryTaxonomyCascadePropagationStore implements TaxonomyCascadeP
  *    reclassificando `manual_override` em nó desativado via Camada 3 ou limpando para `null`,
  *    alinhando os 5 níveis canônicos e preenchendo `origin_country` determinístico).
  * 2) Propagação para usuários ativos (`users/{uid}`, com filtro opcional `targetUserId`),
- *    reclassificando `itens_expandidos`, remapeando chaves desativadas em `preferencias_itens`,
- *    `item_preferences` e listas/favoritos ativos — preservando estritamente `household_profile`,
+ *    reclassificando `itens_expandidos` e remapeando chaves desativadas em `item_preferences`
+ *    e `shopping_lists` ativos — preservando estritamente `household_profile`,
  *    restrições médicas/dietéticas, notas fiscais (`compras`) e marcas favoritas.
  * 3) Quando `dryRun === false`, dispara automaticamente `executeRecalculateUser` para cada
  *    usuário afetado.

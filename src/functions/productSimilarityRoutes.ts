@@ -7,15 +7,7 @@ import { resolveAllowedCorsOrigins } from '../config/env.ts';
 import { getDb, getFirebaseApp } from '../config/firebase.ts';
 import type { AdminUserRbacRecord } from './taxonomyCommercialRoutes.ts';
 import type { VerifiedFirebaseUser } from './userOnboardingRoutes.ts';
-import {
-  DEFAULT_MAX_EDGES_PER_SOURCE,
-  DEFAULT_SIMILAR_PRODUCTS_LIMIT,
-  FirestoreProductSimilarityGraphStore,
-  getSimilarProductsForMobile,
-  MAX_SIMILAR_PRODUCTS_LIMIT,
-  rebuildProductSimilarityGraph,
-  type ProductSimilarityGraphStore,
-} from '../services/productSimilarityGraphService.ts';
+import type { ProductSimilarityGraphStore } from '../services/productSimilarityGraphService.ts';
 import {
   FirestoreDiscoveryGraphStore,
   getOccasionCandidatesByTaxonomy,
@@ -23,15 +15,9 @@ import {
   MAX_OCCASION_TAXONOMY_KEYS,
   type DiscoveryGraphStore,
 } from '../services/discoveryGraphService.ts';
-import {
-  FirestoreZeroTouchQueueStore,
-  type ZeroTouchQueueStore,
-} from '../services/zeroTouchQueueService.ts';
+import type { ZeroTouchQueueStore } from '../services/zeroTouchQueueService.ts';
 
 const DEFAULT_PRIMARY_ADMIN_EMAIL = 'LuisCapuano@gmail.com';
-const SAFE_PRODUCT_ID_REGEX = /^[a-zA-Z0-9._:@-]{1,160}$/;
-const SAFE_EAN_REGEX = /^\d{8,14}$/;
-const SAFE_TAXONOMY_KEY_REGEX = /^[a-z0-9_]+__[a-z0-9_]+$/;
 
 export interface UserProductSimilarityRoutesDeps {
   verifyFirebaseIdToken?: (idToken: string) => Promise<VerifiedFirebaseUser | null>;
@@ -48,43 +34,6 @@ export interface AdminSimilarityGraphRoutesDeps {
   envSource?: NodeJS.ProcessEnv;
   nowFn?: () => Date;
 }
-
-const SimilarProductsQuerySchema = z
-  .object({
-    product_id: z
-      .string()
-      .trim()
-      .regex(SAFE_PRODUCT_ID_REGEX, 'product_id contém caracteres inválidos.')
-      .optional(),
-    ean: z
-      .string()
-      .trim()
-      .regex(SAFE_EAN_REGEX, 'ean deve conter entre 8 e 14 dígitos numéricos.')
-      .optional(),
-    limit: z.coerce
-      .number()
-      .int()
-      .min(1)
-      .max(MAX_SIMILAR_PRODUCTS_LIMIT)
-      .optional()
-      .default(DEFAULT_SIMILAR_PRODUCTS_LIMIT),
-  })
-  .refine((val) => Boolean(val.product_id || val.ean), {
-    message: 'Informe product_id ou ean na query string.',
-    path: ['product_id'],
-  });
-
-const RebuildSimilarityGraphBodySchema = z.object({
-  dry_run: z.boolean().optional(),
-  product_type_key: z
-    .string()
-    .trim()
-    .toLowerCase()
-    .regex(SAFE_TAXONOMY_KEY_REGEX, 'product_type_key inválida.')
-    .optional(),
-  max_edges_per_source: z.coerce.number().int().min(1).max(20).optional(),
-  enqueue: z.boolean().optional(),
-});
 
 function extractBearerToken(req: Request): string | null {
   const auth = req.header('authorization')?.trim() ?? '';
@@ -239,94 +188,21 @@ function createSuperAdminMiddleware(deps?: AdminSimilarityGraphRoutesDeps) {
 export function createUserProductSimilarityRouter(deps?: UserProductSimilarityRoutesDeps): Router {
   const router = express.Router();
   const verifyToken = deps?.verifyFirebaseIdToken ?? defaultVerifyFirebaseIdToken;
-  const resolveStore = (): ProductSimilarityGraphStore =>
-    deps?.store ?? new FirestoreProductSimilarityGraphStore();
 
   router.options('/similar', (req: Request, res: Response) => {
     applyAuthenticatedCorsHeaders(req, res, 'GET, OPTIONS', deps?.allowedOrigins);
     res.status(204).end();
   });
 
-  router.get('/similar', async (req: Request, res: Response) => {
+  router.get('/similar', (req: Request, res: Response) => {
     applyAuthenticatedCorsHeaders(req, res, 'GET, OPTIONS', deps?.allowedOrigins);
-
-    const token = extractBearerToken(req);
-    if (!token) {
-      res.status(401).json({
-        ok: false,
-        error: {
-          code: 'UNAUTHORIZED',
-          message: 'Autenticação obrigatória via Authorization: Bearer <firebase_id_token>.',
-        },
-      });
-      return;
-    }
-
-    const verifiedUser = await verifyToken(token);
-    if (!verifiedUser?.uid) {
-      res.status(401).json({
-        ok: false,
-        error: {
-          code: 'INVALID_FIREBASE_TOKEN',
-          message: 'Firebase ID Token inválido ou expirado.',
-        },
-      });
-      return;
-    }
-
-    const parsed = SimilarProductsQuerySchema.safeParse({
-      product_id: typeof req.query.product_id === 'string' ? req.query.product_id : undefined,
-      ean: typeof req.query.ean === 'string' ? req.query.ean : undefined,
-      limit: req.query.limit !== undefined ? req.query.limit : undefined,
+    res.status(410).json({
+      ok: false,
+      error: {
+        code: 'GONE',
+        message: 'Rota aposentada: utilize GET /api/products/by-taxonomy para candidatos por categoria.',
+      },
     });
-    if (!parsed.success) {
-      res.status(400).json({
-        ok: false,
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: parsed.error.issues[0]?.message ?? 'Parâmetros inválidos para /api/products/similar.',
-        },
-      });
-      return;
-    }
-
-    try {
-      const result = await getSimilarProductsForMobile(
-        {
-          productId: parsed.data.product_id ?? null,
-          ean: parsed.data.ean ?? null,
-          limit: parsed.data.limit,
-        },
-        { store: resolveStore() },
-      );
-
-      if (!result) {
-        res.status(404).json({
-          ok: false,
-          error: {
-            code: 'PRODUCT_NOT_FOUND',
-            message: 'Produto de origem não encontrado no catálogo global.',
-          },
-        });
-        return;
-      }
-
-      res.status(200).json({
-        ok: true,
-        ...result,
-      });
-    } catch (err) {
-      res.status(500).json({
-        ok: false,
-        error: {
-          code: 'SIMILAR_PRODUCTS_ERROR',
-          message:
-            err instanceof Error && err.message.trim().length > 0
-              ? err.message.trim()
-              : 'Erro ao consultar produtos similares.',
-        },
-      });
-    }
   });
 
   router.options('/by-taxonomy', (req: Request, res: Response) => {
@@ -446,86 +322,18 @@ export function createUserProductSimilarityRouter(deps?: UserProductSimilarityRo
 export function createAdminSimilarityGraphRouter(deps?: AdminSimilarityGraphRoutesDeps): Router {
   const router = express.Router();
   const requireSuperAdmin = createSuperAdminMiddleware(deps);
-  const resolveStore = (): ProductSimilarityGraphStore =>
-    deps?.store ?? new FirestoreProductSimilarityGraphStore();
-  const resolveQueueStore = (): ZeroTouchQueueStore =>
-    deps?.zeroTouchQueueStore ?? new FirestoreZeroTouchQueueStore();
 
   router.post(
     '/similarity-graph/rebuild',
     requireSuperAdmin,
-    async (req: Request, res: Response) => {
-      const parsed = RebuildSimilarityGraphBodySchema.safeParse(req.body ?? {});
-      if (!parsed.success) {
-        res.status(400).json({
-          ok: false,
-          error: {
-            code: 'VALIDATION_ERROR',
-            message:
-              parsed.error.issues[0]?.message ??
-              'Payload inválido para POST /api/admin/similarity-graph/rebuild.',
-          },
-        });
-        return;
-      }
-
-      const now = deps?.nowFn ? deps.nowFn() : new Date();
-      const actorEmail = (req.header('x-admin-email') ?? '').trim().toLowerCase() || null;
-
-      try {
-        if (parsed.data.enqueue === true) {
-          const queueStore = resolveQueueStore();
-          if (!queueStore.enqueueSimilarityGraphRebuildJob) {
-            res.status(501).json({
-              ok: false,
-              error: {
-                code: 'QUEUE_UNSUPPORTED',
-                message: 'A fila pipeline_jobs não suporta jobs similarity_graph_rebuild.',
-              },
-            });
-            return;
-          }
-          const job = await queueStore.enqueueSimilarityGraphRebuildJob(
-            {
-              productTypeKey: parsed.data.product_type_key ?? null,
-              maxEdgesPerSource: parsed.data.max_edges_per_source ?? DEFAULT_MAX_EDGES_PER_SOURCE,
-              requestedBy: actorEmail,
-            },
-            { now },
-          );
-          res.status(202).json({
-            ok: true,
-            enqueued: true,
-            job_id: job.id,
-            job_type: job.job_type,
-            status: job.status,
-          });
-          return;
-        }
-
-        const result = await rebuildProductSimilarityGraph(
-          {
-            dryRun: parsed.data.dry_run === true,
-            productTypeKey: parsed.data.product_type_key ?? null,
-            maxEdgesPerSource: parsed.data.max_edges_per_source ?? DEFAULT_MAX_EDGES_PER_SOURCE,
-            nowIso: now.toISOString(),
-          },
-          { store: resolveStore() },
-        );
-
-        res.status(200).json(result);
-      } catch (err) {
-        res.status(500).json({
-          ok: false,
-          error: {
-            code: 'SIMILARITY_GRAPH_REBUILD_FAILED',
-            message:
-              err instanceof Error && err.message.trim().length > 0
-                ? err.message.trim()
-                : 'Falha ao reconstruir product_similarity_edges.',
-          },
-        });
-      }
+    (_req: Request, res: Response) => {
+      res.status(410).json({
+        ok: false,
+        error: {
+          code: 'GONE',
+          message: 'Rota aposentada: reconstrução de product_similarity_edges foi desativada.',
+        },
+      });
     },
   );
 

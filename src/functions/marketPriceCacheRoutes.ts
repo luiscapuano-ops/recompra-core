@@ -246,7 +246,19 @@ export function createMarketPriceCacheRouter(deps?: MarketPriceCacheRoutesDeps):
     });
   };
 
-  attachOfferHandlers(router, [requireClientAuth], deps);
+  const sendGone = (_req: Request, res: Response): void => {
+    res.status(410).json({
+      ok: false,
+      error: {
+        code: 'GONE',
+        message: 'Rota aposentada: /api/market-cache/offers foi substituída pelo fluxo unificado de cotação.',
+      },
+    });
+  };
+
+  router.get('/offers', requireClientAuth, sendGone);
+  router.post('/offers', requireClientAuth, sendGone);
+  router.all('/offers', sendGone);
   return router;
 }
 

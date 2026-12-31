@@ -165,6 +165,18 @@ export function createIntelligenceRouter(deps?: IntelligenceRoutesDeps): Router 
       return;
     }
 
+    // Em chamadas autenticadas via Firebase JWT, `uid` é obrigatório (sem exigir `product_type_key`)
+    if (res.locals.authKind === 'firebase_jwt' && !parsedQuery.data.uid) {
+      res.status(400).json({
+        ok: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'O parâmetro uid é obrigatório para consultas autenticadas de benchmarks.',
+        },
+      });
+      return;
+    }
+
     // Se autenticado via Firebase JWT de usuário final e solicitou filtro por `uid`, garante isolamento de propriedade
     if (
       res.locals.authKind === 'firebase_jwt' &&
