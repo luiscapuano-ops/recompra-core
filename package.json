@@ -1,0 +1,54 @@
+{
+  "name": "recompra-core",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "dev": "tsx server.ts",
+    "build": "vite build",
+    "start": "node server.ts",
+    "test": "tsx --test src/engines/etapa2a.test.ts src/engines/etapa2b.test.ts src/engines/unifiedPredictionEngine.test.ts src/engines/horizonProbabilityAndFeedback.test.ts src/engines/predictionEngineV2.test.ts src/engines/normalizedRateEmaEngine.test.ts src/engines/domainIntelligence.test.ts src/engines/motor2aCascade.test.ts src/engines/skuUnificationAndPurge.test.ts src/services/catalogPropagationService.test.ts src/services/taxonomyCommercial.test.ts src/services/taxonomyCanonicalExpansion.test.ts src/services/bluesoftSandbox.test.ts src/services/catalogCommercialEnricher.test.ts src/services/catalogPipelineHardening.test.ts src/services/masterPipelineOrchestrator.test.ts src/services/recompraCoreEvolution.test.ts src/services/zeroTouchPipeline.test.ts src/services/zeroTouchHardening.test.ts src/services/infosimplesSefazNfce.test.ts src/services/nfInboxEmailService.test.ts src/services/adminConsoleEvolution.test.ts src/services/retailHttpClient.test.ts src/services/promptRegistryService.test.ts src/services/discoveryCatalogService.test.ts src/services/userTierAndLifecycle.test.ts src/services/pofBasalProteinAndTestEmail.test.ts src/services/paretoCatalogWarmupService.test.ts src/services/pofTaxonomyExpansion.test.ts src/services/productSimilarityGraph.test.ts src/services/unifiedBasalV6GeneratorService.test.ts src/services/eanOracleAndStoreIndex.test.ts src/services/receiptQuoteMatchService.test.ts src/services/amazonRecomendaService.test.ts src/services/adminDiagnosticsExportService.test.ts src/jobs/etapa3.test.ts src/scripts/etapa4.test.ts src/client/etapa5.test.ts src/utils/dataAccess.test.ts src/utils/adminOperations.test.ts src/functions/recalculateUser.test.ts src/functions/governanceExplorer.test.ts src/functions/executiveInsightsAndPing.test.ts src/functions/userOnboardingRoutes.test.ts src/functions/usageTelemetryRoutes.test.ts src/functions/userNfceQrRoutes.test.ts src/functions/userIngestPurchaseRoutes.test.ts",
+    "test:etapa2a": "tsx --test src/engines/etapa2a.test.ts",
+    "test:etapa2b": "tsx --test src/engines/etapa2b.test.ts",
+    "test:domain": "tsx --test src/engines/domainIntelligence.test.ts",
+    "test:etapa3": "tsx --test src/jobs/etapa3.test.ts",
+    "test:etapa4": "tsx --test src/scripts/etapa4.test.ts",
+    "test:etapa5": "tsx --test src/client/etapa5.test.ts",
+    "test:data": "tsx --test src/utils/dataAccess.test.ts",
+    "test:admin": "tsx --test src/utils/adminOperations.test.ts",
+    "smoke:etapa4": "tsx src/scripts/smokeEtapa4.ts",
+    "test:firebase": "tsx src/scripts/testConnection.ts",
+    "preview": "vite preview",
+    "clean": "rm -rf dist server.js",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@google/genai": "^3.6.1",
+    "@tailwindcss/vite": "^4.3.3",
+    "@vitejs/plugin-react": "^6.1.1",
+    "dotenv": "^17.2.3",
+    "express": "^4.21.2",
+    "firebase-admin": "^14.5.1",
+    "lucide-react": "^0.546.0",
+    "motion": "^12.23.24",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1",
+    "vite": "^8.3.0",
+    "write-excel-file": "^4.1.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.4.21",
+    "esbuild": "^0.25.0",
+    "tailwindcss": "^4.3.3",
+    "tsx": "^4.21.0",
+    "typescript": "^7.0.2",
+    "@types/express": "^4.17.21"
+  }
+}

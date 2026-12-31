@@ -1,0 +1,6 @@
+{
+  "name": "recompra-core",
+  "description": "Setup inicial do backend serverless recompra-core e conexão segura com Firebase Firestore (zinc-shard-226315).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

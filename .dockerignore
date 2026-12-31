@@ -1,0 +1,22 @@
+# Dependências e builds locais
+node_modules/
+dist/
+build/
+coverage/
+
+# Segredos, variáveis locais e chaves privadas (nunca copiar para a imagem)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*service-account*.json
+*credentials*.json
+
+# Controle de versão, testes e arquivos de sistema
+.git/
+.gitignore
+.DS_Store
+*.log
+src/**/*.test.ts
+DEPLOY_CLOUD_RUN.md
