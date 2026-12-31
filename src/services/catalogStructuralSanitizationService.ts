@@ -4,7 +4,6 @@ import {
   evaluateSupermarketScopeGate,
   isLowConfidenceFallbackSource,
   isMultiProductBundle,
-  resolveActiveEanMappingProductTypeKey,
   validateSkuTaxonomyCoherence,
   validateStoreLookupSemanticCoherence,
 } from '../engines/catalogQualityGates.ts';
@@ -122,13 +121,9 @@ export async function runStructuralCatalogPipelineSanitization(
   const now = (options?.nowFn ?? (() => new Date()))();
   const nowIso = now.toISOString();
 
-  const [taxSnap, catSnap, groupEanSnap] = await Promise.all([
+  const [taxSnap, catSnap] = await Promise.all([
     db.collection(PRODUCT_TAXONOMY_COLLECTION).get(),
     db.collection(GLOBAL_CATALOG_COLLECTION).get(),
-    db
-      .collectionGroup('ean_mappings')
-      .get()
-      .catch(() => null),
   ]);
 
   const activeTaxonomyMap = new Map<string, TaxonomyNodeHealthRef>();
@@ -457,45 +452,7 @@ export async function runStructuralCatalogPipelineSanitization(
     }
   }
 
-  // ---------------------------------------------------------------------------
-  // PORTÃO 3B — Saneamento de `users/{uid}/ean_mappings` (coleção raiz legada `ean_mappings` aposentada)
-  // Ignora/limpa qualquer `product_type_key` legado inexistente na `product_taxonomy` ativa
-  // ---------------------------------------------------------------------------
-  const seenEanMappingPaths = new Set<string>();
-  const allEanMappingDocs: FirebaseFirestore.QueryDocumentSnapshot[] = [];
-  if (groupEanSnap) {
-    for (const d of groupEanSnap.docs) {
-      // Ignora documentos da coleção raiz legada `ean_mappings/{id}` (path com 2 segmentos)
-      if (!d.ref.path.startsWith('users/')) continue;
-      if (seenEanMappingPaths.has(d.ref.path)) continue;
-      seenEanMappingPaths.add(d.ref.path);
-      allEanMappingDocs.push(d);
-    }
-  }
-
-  let eanMappingsLegacyCleaned = 0;
-  for (const mapDoc of allEanMappingDocs) {
-    const data = (mapDoc.data() as Record<string, unknown> | undefined) ?? {};
-    const rawKey = readStr(data, ['product_type_key', 'productTypeKey']);
-    if (!rawKey) continue;
-
-    const validActiveKey = resolveActiveEanMappingProductTypeKey(data, activeKeySet);
-    if (!validActiveKey) {
-      eanMappingsLegacyCleaned += 1;
-      const eanPatch: Record<string, unknown> = {
-        legacy_inactive_product_type_key: rawKey,
-        product_type_key: null,
-        updated_at: nowIso,
-      };
-      if ('productTypeKey' in data) {
-        eanPatch.productTypeKey = null;
-      }
-      batch.set(mapDoc.ref, eanPatch, { merge: true });
-      batchOps += 1;
-      await commitIfFull(false);
-    }
-  }
-
+  // Varredura `collectionGroup('ean_mappings')` removida (coleção legada aposentada)
   await commitIfFull(true);
 
   return {
@@ -512,8 +469,8 @@ export async function runStructuralCatalogPipelineSanitization(
     gate4_store_lookup_reverted_count: gate4StoreLookupRevertedCount,
     status_counts: statusCounts,
     status_divergence_normalized_count: statusDivergenceNormalizedCount,
-    ean_mappings_scanned: allEanMappingDocs.length,
-    ean_mappings_legacy_keys_cleaned: eanMappingsLegacyCleaned,
+    ean_mappings_scanned: 0,
+    ean_mappings_legacy_keys_cleaned: 0,
     samples,
   };
 }

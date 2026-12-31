@@ -207,13 +207,6 @@ test('Fase 2 — dryRun=true audita catálogo e usuários sem gravar nem dispara
               ],
             },
           },
-          favoritos: {
-            fav_1: {
-              product_type_key: 'carnes_bovinas__cortes_churrasco',
-              clean_display_name: 'Picanha Angus Maturatta',
-              favorite_brand: 'Maturatta',
-            },
-          },
         },
       },
       user_beta: {
@@ -262,7 +255,7 @@ test('Fase 2 — dryRun=true audita catálogo e usuários sem gravar nem dispara
   assert.equal(dryRes.users.per_user[0]?.uid, 'user_alpha');
   assert.equal(dryRes.users.per_user[0]?.itens_expandidos_updated, 2);
   assert.equal(dryRes.users.per_user[0]?.preferencias_updated, 1);
-  assert.equal(dryRes.users.per_user[0]?.lists_and_favorites_updated, 2);
+  assert.equal(dryRes.users.per_user[0]?.lists_and_favorites_updated, 1);
   assert.equal(dryRes.users.per_user[0]?.would_trigger_recalculate, true);
   assert.equal(dryRes.users.per_user[0]?.recalculate_triggered, false);
 
@@ -323,10 +316,6 @@ test('Fase 2 — dryRun=true audita catálogo e usuários sem gravar nem dispara
   assert.equal(listaItems[0]?.product_type_key, 'carnes_bovinas__picanha');
   assert.equal(listaItems[0]?.quantity, 1.5);
   assert.equal(listaItems[0]?.checked, false);
-
-  const fav1 = alpha.subcollections.favoritos?.fav_1;
-  assert.equal(fav1?.product_type_key, 'carnes_bovinas__picanha');
-  assert.equal(fav1?.favorite_brand, 'Maturatta');
 
   // user_beta permanece 100% intocado porque targetUserId isolou user_alpha
   assert.equal(

@@ -646,20 +646,8 @@ describe('Admin & Execução — Rotas HTTP /api/admin/* (src/functions/adminOpe
       assert.equal(overrideAfter?.product_type_key, 'limpeza.sabao_custom');
       assert.equal(overrideAfter?.manual_override, true);
 
-      // 2) Master Taxonomy: bloqueia conflito de NCM e salva configuração válida
-      const conflictRes = await fetch(`${baseUrl}/api/admin/master-taxonomy`, {
-        method: 'PUT',
-        headers: authHeaders,
-        body: JSON.stringify({
-          locais_canonicos: ['Geladeira', 'Despensa/Armário'],
-          subcategorias_funcionais: [],
-          ncm_permitidos: ['04029900'],
-          ncm_bloqueados: ['04029900'],
-        }),
-      });
-      assert.equal(conflictRes.status, 400);
-
-      const validMasterRes = await fetch(`${baseUrl}/api/admin/master-taxonomy`, {
+      // 2) Master Taxonomy: escrita bloqueada (coleção legada congelada -> HTTP 410)
+      const frozenMasterRes = await fetch(`${baseUrl}/api/admin/master-taxonomy`, {
         method: 'PUT',
         headers: authHeaders,
         body: JSON.stringify({
@@ -675,12 +663,10 @@ describe('Admin & Execução — Rotas HTTP /api/admin/* (src/functions/adminOpe
           ncm_bloqueados: ['24022000'],
         }),
       });
-      assert.equal(validMasterRes.status, 200);
-      const masterSaved = dbStore.get('master_taxonomy')?.get('config');
-      assert.deepEqual(masterSaved?.ncm_permitidos, ['04029900']);
-      assert.deepEqual(masterSaved?.ncm_bloqueados, ['24022000']);
+      assert.equal(frozenMasterRes.status, 410);
+      assert.equal(dbStore.get('master_taxonomy')?.get('config'), undefined);
 
-      // 3) RBAC: edita papel curator, valida e-mail inválido e cria/lê/remove vínculo exclusivamente em admin_users
+      // 3) RBAC: escrita em app_roles_permissions bloqueada (HTTP 410); valida e-mail inválido e cria/lê/remove vínculo exclusivamente em admin_users
       const roleRes = await fetch(`${baseUrl}/api/admin/rbac/roles/curator`, {
         method: 'PUT',
         headers: authHeaders,
@@ -690,7 +676,8 @@ describe('Admin & Execução — Rotas HTTP /api/admin/* (src/functions/adminOpe
           permissions: { curate_taxonomy: true, manage_rbac: false },
         }),
       });
-      assert.equal(roleRes.status, 200);
+      assert.equal(roleRes.status, 410);
+      assert.equal(dbStore.get('app_roles_permissions')?.get('curator'), undefined);
 
       const badEmailRes = await fetch(`${baseUrl}/api/admin/rbac/user-roles`, {
         method: 'PUT',
@@ -800,13 +787,13 @@ describe('Admin & Execução — Rotas HTTP /api/admin/* (src/functions/adminOpe
       assert.equal(execBody.connected, true);
       assert.equal(execBody.portfolio.total_catalog, 2);
       assert.equal(execBody.portfolio.manual_override_count, 1);
-      assert.equal(execBody.portfolio.master_taxonomy_configured, true);
+      assert.equal(execBody.portfolio.master_taxonomy_configured, false);
       assert.equal(typeof execBody.portfolio.classified_percent, 'number');
-      assert.equal(execBody.receipts.compras_read, 2);
+      assert.equal(execBody.receipts.compras_read, 0);
       assert.equal(typeof execBody.forecasts.total_active, 'number');
       assert.equal(typeof execBody.apis.cosmos_usage.api_hits, 'number');
       assert.equal(typeof execBody.apis.cosmos_usage.cache_hits, 'number');
-      assert.equal(execBody.audit.total_pending, 2);
+      assert.equal(execBody.audit.total_pending, 0);
     } finally {
       await new Promise<void>((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));
@@ -1585,5 +1572,106 @@ describe('Admin & Execução — Rotas HTTP /api/admin/* (src/functions/adminOpe
     assert.equal(syncedPending.produto_generico, '');
     assert.equal(syncedPending.product_type_key, '');
   });
+
+  it('Bloco 1: bloqueia escritas em master_taxonomy e app_roles_permissions (HTTP 410) e remove leituras legadas em GET /api/admin/executive/summary', async () => {
+    const listedCollections: string[] = [];
+    const writtenCollections: string[] = [];
+
+    const mockAdapter: AdminOperationsAdapter = {
+      async listCollectionDocs(collectionPath) {
+        listedCollections.push(collectionPath);
+        if (collectionPath === 'global_products_catalog') {
+          return [{ id: 'cat_1', product_type_key: 'leites__leite_integral', manual_override: false }];
+        }
+        if (collectionPath === 'users') {
+          return [{ id: 'u1' }];
+        }
+        if (collectionPath === 'users/u1/compras') {
+          return [{ id: 'c1' }];
+        }
+        return [];
+      },
+      async getCollectionDoc() {
+        return null;
+      },
+      async mergeDocumentInTransaction(collectionPath, docId, updater) {
+        writtenCollections.push(collectionPath);
+        return { ...updater(null), id: docId };
+      },
+      async deleteCollectionDoc() {
+        return;
+      },
+      async countCollectionDocs() {
+        return 10;
+      },
+    };
+
+    const app = express();
+    app.use(express.json());
+    app.use(
+      '/api/admin',
+      createAdminOperationsRouter({
+        adapter: mockAdapter,
+        apiToken: 'token-bloco1-test',
+      }),
+    );
+
+    const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
+      const instance = app.listen(0, '127.0.0.1', () => resolve(instance));
+    });
+
+    try {
+      const { port } = server.address() as AddressInfo;
+      const baseUrl = `http://127.0.0.1:${port}`;
+      const authHeaders = {
+        Authorization: 'Bearer token-bloco1-test',
+        'content-type': 'application/json',
+      };
+
+      const masterRes = await fetch(`${baseUrl}/api/admin/master-taxonomy`, {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({ locais_canonicos: ['Geladeira'] }),
+      });
+      assert.equal(masterRes.status, 410);
+      const masterBody = (await masterRes.json()) as { ok: boolean; error?: { code?: string } };
+      assert.equal(masterBody.ok, false);
+      assert.equal(masterBody.error?.code, 'LEGACY_COLLECTION_FROZEN');
+
+      const rbacRes = await fetch(`${baseUrl}/api/admin/rbac/roles/curator`, {
+        method: 'PUT',
+        headers: authHeaders,
+        body: JSON.stringify({ label: 'Curador', description: 'desc', permissions: {} }),
+      });
+      assert.equal(rbacRes.status, 410);
+      const rbacBody = (await rbacRes.json()) as { ok: boolean; error?: { code?: string } };
+      assert.equal(rbacBody.ok, false);
+      assert.equal(rbacBody.error?.code, 'LEGACY_COLLECTION_FROZEN');
+      assert.deepEqual(writtenCollections, []);
+
+      const execRes = await fetch(`${baseUrl}/api/admin/executive/summary`, {
+        headers: authHeaders,
+      });
+      assert.equal(execRes.status, 200);
+      const execBody = (await execRes.json()) as {
+        ok: boolean;
+        portfolio: { master_taxonomy_configured: boolean };
+        receipts: { compras_read: number };
+        audit: { total_pending: number };
+      };
+      assert.equal(execBody.ok, true);
+      assert.equal(execBody.portfolio.master_taxonomy_configured, false);
+      assert.equal(execBody.receipts.compras_read, 1);
+      assert.equal(execBody.audit.total_pending, 0);
+      assert.equal(listedCollections.includes('recompra_admin_compras'), false);
+      assert.equal(listedCollections.includes('recompra_admin_itens'), false);
+      assert.equal(listedCollections.includes('master_taxonomy'), false);
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()));
+      });
+    }
+  });
 });
+
 

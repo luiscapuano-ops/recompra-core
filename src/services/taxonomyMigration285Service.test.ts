@@ -168,7 +168,7 @@ test('runTaxonomyMigration285 respeita dryRun=true, aplica desativações/atuali
   assert.equal(TAXONOMY_285_IN_PLACE_UPDATES.length >= 25, true);
 });
 
-test('endpoint POST /api/admin/migrate-taxonomy-285 exige Bearer, usa dryRun=true por padrão e aplica com dryRun=false', async () => {
+test('endpoint POST /api/admin/migrate-taxonomy-285 exige Bearer, usa dryRun=true por padrão e congela dryRun=false sem flags explícitas', async () => {
   const migrationStore = new InMemoryTaxonomyMigration285Store([
     {
       id: 'carnes_bovinas__cortes_churrasco',
@@ -194,8 +194,11 @@ test('endpoint POST /api/admin/migrate-taxonomy-285 exige Bearer, usa dryRun=tru
   const server = app.listen(0);
   const { port } = server.address() as AddressInfo;
   const url = `http://127.0.0.1:${port}/api/admin/migrate-taxonomy-285`;
+  const prevEnv = process.env.ALLOW_FROZEN_TAXONOMY_MIGRATION_285;
 
   try {
+    delete process.env.ALLOW_FROZEN_TAXONOMY_MIGRATION_285;
+
     const unauth = await fetch(url, { method: 'POST' });
     assert.equal(unauth.status, 401);
 
@@ -213,13 +216,30 @@ test('endpoint POST /api/admin/migrate-taxonomy-285 exige Bearer, usa dryRun=tru
     assert.equal(dryBody.dry_run, true);
     assert.equal(migrationStore.docs.get('carnes_bovinas__cortes_churrasco')?.active, true);
 
-    const applyResp = await fetch(url, {
+    // Sem flags explícitas, dryRun=false deve ser bloqueado (HTTP 403 MIGRATION_FROZEN)
+    const blockedResp = await fetch(url, {
       method: 'POST',
       headers: {
         Authorization: 'Bearer test-admin-secret',
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({ dryRun: false }),
+    });
+    assert.equal(blockedResp.status, 403);
+    const blockedBody = (await blockedResp.json()) as { ok: boolean; error?: { code?: string } };
+    assert.equal(blockedBody.ok, false);
+    assert.equal(blockedBody.error?.code, 'MIGRATION_FROZEN');
+    assert.equal(migrationStore.docs.get('carnes_bovinas__cortes_churrasco')?.active, true);
+
+    // Com env ALLOW_FROZEN_TAXONOMY_MIGRATION_285=true + allow_frozen_migration=true, permite aplicar
+    process.env.ALLOW_FROZEN_TAXONOMY_MIGRATION_285 = 'true';
+    const applyResp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer test-admin-secret',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ dryRun: false, allow_frozen_migration: true }),
     });
     assert.equal(applyResp.status, 200);
     const applyBody = (await applyResp.json()) as Record<string, unknown>;
@@ -228,6 +248,11 @@ test('endpoint POST /api/admin/migrate-taxonomy-285 exige Bearer, usa dryRun=tru
     assert.equal(migrationStore.docs.get('carnes_bovinas__cortes_churrasco')?.active, false);
     assert.equal(migrationStore.docs.get('carnes_bovinas__picanha')?.active, true);
   } finally {
+    if (prevEnv === undefined) {
+      delete process.env.ALLOW_FROZEN_TAXONOMY_MIGRATION_285;
+    } else {
+      process.env.ALLOW_FROZEN_TAXONOMY_MIGRATION_285 = prevEnv;
+    }
     server.close();
   }
 });
@@ -297,14 +322,16 @@ test('Bloco C/D: cria nó auxiliar utilidades_domesticas__bazar_nao_recorrente (
 
   const server = app.listen(0);
   const { port } = server.address() as AddressInfo;
+  const prevEnv = process.env.ALLOW_FROZEN_TAXONOMY_MIGRATION_285;
   try {
+    process.env.ALLOW_FROZEN_TAXONOMY_MIGRATION_285 = 'true';
     const resp = await fetch(`http://127.0.0.1:${port}/api/admin/migrate-taxonomy-285`, {
       method: 'POST',
       headers: {
         Authorization: 'Bearer test-server-order-token',
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ dryRun: false }),
+      body: JSON.stringify({ dryRun: false, allow_frozen_migration: true }),
     });
     assert.equal(resp.status, 200);
     const body = (await resp.json()) as {
@@ -322,6 +349,11 @@ test('Bloco C/D: cria nó auxiliar utilidades_domesticas__bazar_nao_recorrente (
     assert.equal(bazarDoc.quotable, false);
     assert.equal(bazarDoc.non_recurring, true);
   } finally {
+    if (prevEnv === undefined) {
+      delete process.env.ALLOW_FROZEN_TAXONOMY_MIGRATION_285;
+    } else {
+      process.env.ALLOW_FROZEN_TAXONOMY_MIGRATION_285 = prevEnv;
+    }
     server.close();
   }
 });

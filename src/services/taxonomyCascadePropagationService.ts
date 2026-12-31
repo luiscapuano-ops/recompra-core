@@ -28,9 +28,7 @@ export type UserSubcollectionName =
   | 'itens_expandidos'
   | 'preferencias_itens'
   | 'item_preferences'
-  | 'shopping_lists'
-  | 'listas_compras'
-  | 'favoritos';
+  | 'shopping_lists';
 
 export interface TaxonomyCascadeTaxonomyDoc extends BackfillTaxonomySeedDoc {
   onde_guardamos_efetivo?: string;
@@ -916,15 +914,11 @@ export async function runTaxonomyCascadePropagation(
       prefItensDocs,
       itemPrefDocs,
       shoppingListsDocs,
-      listasComprasDocs,
-      favoritosDocs,
     ] = await Promise.all([
       store.listUserSubcollectionDocs(uid, 'itens_expandidos'),
       store.listUserSubcollectionDocs(uid, 'preferencias_itens'),
       store.listUserSubcollectionDocs(uid, 'item_preferences'),
       store.listUserSubcollectionDocs(uid, 'shopping_lists'),
-      store.listUserSubcollectionDocs(uid, 'listas_compras'),
-      store.listUserSubcollectionDocs(uid, 'favoritos'),
     ]);
 
     const userRemapVotes = new Map<string, Map<string, number>>();
@@ -1218,14 +1212,12 @@ export async function runTaxonomyCascadePropagation(
       }
     }
 
-    // 2C) Listas e favoritos ativos do usuário (`shopping_lists`, `listas_compras`, `favoritos`)
+    // 2C) Listas ativas do usuário (`shopping_lists`)
     const listCollections: Array<{
-      name: 'shopping_lists' | 'listas_compras' | 'favoritos';
+      name: 'shopping_lists';
       docs: Array<Record<string, unknown> & { id: string }>;
     }> = [
       { name: 'shopping_lists', docs: shoppingListsDocs },
-      { name: 'listas_compras', docs: listasComprasDocs },
-      { name: 'favoritos', docs: favoritosDocs },
     ];
 
     const resolveKeyForListItem = (entry: Record<string, unknown>, oldKey: string): string | null => {
@@ -1355,8 +1347,7 @@ export async function runTaxonomyCascadePropagation(
       itens_expandidos_updated: itensUpdated,
       preferencias_scanned: prefItensDocs.length + itemPrefDocs.length,
       preferencias_updated: prefsUpdated,
-      lists_and_favorites_scanned:
-        shoppingListsDocs.length + listasComprasDocs.length + favoritosDocs.length,
+      lists_and_favorites_scanned: shoppingListsDocs.length,
       lists_and_favorites_updated: listsUpdated,
       affected,
       would_trigger_recalculate: affected,

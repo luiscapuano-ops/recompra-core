@@ -31,6 +31,8 @@ export const LEGACY_EMPTY_ROOT_COLLECTIONS: ReadonlySet<string> = new Set([
   'shopping_list',
   'audit_shopping_sessions',
   'system_settings',
+  'master_taxonomy',
+  'app_roles_permissions',
 ]);
 
 export const KNOWN_RECOMPRA_COLLECTIONS: ReadonlyArray<CollectionDescriptor> = [
@@ -78,6 +80,46 @@ export const KNOWN_RECOMPRA_COLLECTIONS: ReadonlyArray<CollectionDescriptor> = [
     name: RECOMPRA_COLLECTIONS.pipelineRuns,
     label: 'pipeline_runs',
     description: 'Histórico de execuções e chaves de idempotência.',
+  },
+  {
+    name: 'usage_batches',
+    label: 'usage_batches',
+    description: 'Lotes de telemetria de uso enviados pelo aplicativo Mobile.',
+  },
+  {
+    name: 'api_telemetry_daily',
+    label: 'api_telemetry_daily',
+    description: 'Contadores diários agregados de consumo de APIs e provedores.',
+  },
+  {
+    name: 'bluesoft_cosmos_sandbox',
+    label: 'bluesoft_cosmos_sandbox',
+    description: 'Sandbox de enriquecimento e auditoria de respostas da API Bluesoft Cosmos.',
+  },
+  {
+    name: 'discovery_catalog',
+    label: 'discovery_catalog',
+    description: 'Catálogo de itens e referências de descoberta de produtos.',
+  },
+  {
+    name: 'pipeline_jobs',
+    label: 'pipeline_jobs',
+    description: 'Jobs assíncronos e estado operacional de pipelines do Core.',
+  },
+  {
+    name: 'inbound_email_receipts',
+    label: 'inbound_email_receipts',
+    description: 'Cupons fiscais e recibos recebidos por ingestão de e-mail.',
+  },
+  {
+    name: 'ai_prompt_registry',
+    label: 'ai_prompt_registry',
+    description: 'Registro versionado de prompts e configurações de modelos de IA.',
+  },
+  {
+    name: 'marketing_campaigns',
+    label: 'marketing_campaigns',
+    description: 'Campanhas de marketing e comunicações operacionais.',
   },
 ];
 

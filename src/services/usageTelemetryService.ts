@@ -1217,6 +1217,11 @@ export function isUsageBatchExpired(
     parseFlexibleTimestampMs(data.createdAt) ??
     parseFlexibleTimestampMs(data.sent_at) ??
     parseFlexibleTimestampMs(data.flushed_at) ??
+    parseFlexibleTimestampMs(data.flushedAt) ??
+    parseFlexibleTimestampMs(data.ended_at) ??
+    parseFlexibleTimestampMs(data.endedAt) ??
+    parseFlexibleTimestampMs(data.started_at) ??
+    parseFlexibleTimestampMs(data.startedAt) ??
     parseFlexibleTimestampMs(data.timestamp) ??
     parseFlexibleTimestampMs(data.updated_at);
   if (refMs === null) return false;

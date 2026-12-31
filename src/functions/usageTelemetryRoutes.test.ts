@@ -7,6 +7,7 @@ import {
   createInMemoryUsageTelemetryStore,
   formatBrtTimeHms,
   groupUsageBatchesIntoSessions,
+  isUsageBatchExpired,
   type RawUsageBatchDocument,
 } from '../services/usageTelemetryService.ts';
 import {
@@ -311,4 +312,17 @@ test('rotas /api/admin/usage-telemetry exigem Bearer + super_admin e retornam su
     assert.equal(userBody.sessions[1]!.session_id, 'sess_alpha');
     assert.equal(userBody.sessions[1]!.events.length, 5);
   });
+});
+
+test('isUsageBatchExpired reconhece flushedAt, startedAt e endedAt (camelCase) além de snake_case', () => {
+  const nowMs = Date.parse('2026-06-15T12:00:00.000Z');
+  const expiredIso = '2026-05-01T00:00:00.000Z';
+  const freshIso = '2026-06-10T00:00:00.000Z';
+
+  assert.equal(isUsageBatchExpired({ flushedAt: expiredIso }, nowMs), true);
+  assert.equal(isUsageBatchExpired({ flushedAt: freshIso }, nowMs), false);
+  assert.equal(isUsageBatchExpired({ endedAt: expiredIso }, nowMs), true);
+  assert.equal(isUsageBatchExpired({ endedAt: freshIso }, nowMs), false);
+  assert.equal(isUsageBatchExpired({ startedAt: expiredIso }, nowMs), true);
+  assert.equal(isUsageBatchExpired({ startedAt: freshIso }, nowMs), false);
 });

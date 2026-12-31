@@ -700,37 +700,9 @@ export class FirestoreCatalogDeduplicationStore implements CatalogDeduplicationS
   }
 
   async listShoppingListReferenceDocs(): Promise<CatalogReferenceDoc[]> {
-    const byPath = new Map<string, CatalogReferenceDoc>();
-
-    // 1. Subcoleções `users/{uid}/shopping_list` via collectionGroup
-    try {
-      const groupSnap = await this.db.collectionGroup(SHOPPING_LIST_COLLECTION).get();
-      for (const doc of groupSnap.docs) {
-        byPath.set(doc.ref.path, {
-          docPath: doc.ref.path,
-          id: doc.id,
-          data: (doc.data() as Record<string, unknown>) ?? {},
-        });
-      }
-    } catch {
-      // Fallback abaixo caso collectionGroup não esteja disponível
-    }
-
-    // 2. Coleção raiz `shopping_list` (caso exista)
-    try {
-      const rootSnap = await this.db.collection(SHOPPING_LIST_COLLECTION).get();
-      for (const doc of rootSnap.docs) {
-        byPath.set(doc.ref.path, {
-          docPath: doc.ref.path,
-          id: doc.id,
-          data: (doc.data() as Record<string, unknown>) ?? {},
-        });
-      }
-    } catch {
-      // Coleção raiz pode não existir
-    }
-
-    return Array.from(byPath.values());
+    // Varredura global `collectionGroup('shopping_list')` e coleção raiz `shopping_list` removidas
+    // (mantendo intactas as subcoleções `users/{uid}/shopping_list`).
+    return [];
   }
 
   async listUserExpandedItemReferenceDocs(

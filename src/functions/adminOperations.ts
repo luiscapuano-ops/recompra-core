@@ -1401,18 +1401,12 @@ export function createAdminOperationsRouter(deps?: AdminOperationsRouterDeps): R
       catalogRes,
       usersRes,
       adminUsersRes,
-      auditComprasRes,
-      auditItensRes,
       marketCacheEntriesCount,
-      masterRes,
     ] = await Promise.all([
       safeList('global_products_catalog', 500),
       safeList('users', 200),
       safeList('admin_users', 200),
-      safeList('recompra_admin_compras', 500),
-      safeList('recompra_admin_itens', 500),
       safeCount('store_sku_index', 500),
-      safeList('master_taxonomy', 10),
     ]);
     const assignedRoleKeys = new Set<string>();
     for (const doc of adminUsersRes.docs) {
@@ -1425,8 +1419,7 @@ export function createAdminOperationsRouter(deps?: AdminOperationsRouterDeps): R
       docs: Array.from(assignedRoleKeys),
     };
 
-    const firestoreReachable =
-      catalogRes.ok || usersRes.ok || auditComprasRes.ok || auditItensRes.ok;
+    const firestoreReachable = catalogRes.ok || usersRes.ok || adminUsersRes.ok;
 
     // Agregar cupons, itens expandidos, previsões e preferências reais das subcoleções dos usuários
     const sampleUserIds = usersRes.docs.slice(0, 25).map((u) => u.id);
@@ -1481,18 +1474,13 @@ export function createAdminOperationsRouter(deps?: AdminOperationsRouterDeps): R
       );
     }).length;
 
-    const comprasMapped = auditComprasRes.docs.map((doc) =>
-      normalizeAuditQueueItem('recompra_admin_compras', doc),
-    );
-    const itensMapped = auditItensRes.docs.map((doc) =>
-      normalizeAuditQueueItem('recompra_admin_itens', doc),
-    );
+    const auditComprasTotal = 0;
+    const auditItensTotal = 0;
+    const auditComprasPending = 0;
+    const auditItensPending = 0;
 
-    const auditComprasPending = comprasMapped.filter((i) => i.audit_status === 'pending').length;
-    const auditItensPending = itensMapped.filter((i) => i.audit_status === 'pending').length;
-
-    const comprasReadTotal = Math.max(comprasMapped.length, userComprasTotal);
-    const itensReadTotal = Math.max(itensMapped.length, userItensTotal);
+    const comprasReadTotal = userComprasTotal;
+    const itensReadTotal = userItensTotal;
     const effectivePreferenciasTotal = userPreferenciasTotal;
     const totalForecastsAndPrefs = userPrevisoesTotal + effectivePreferenciasTotal;
 
@@ -1515,7 +1503,7 @@ export function createAdminOperationsRouter(deps?: AdminOperationsRouterDeps): R
         pending_curation: catalogPending,
         manual_override_count: catalogManualOverride,
         enriched_count: catalogEnriched,
-        master_taxonomy_configured: masterRes.docs.length > 0,
+        master_taxonomy_configured: false,
       },
       users: {
         total_users: usersRes.docs.length,
@@ -1533,9 +1521,9 @@ export function createAdminOperationsRouter(deps?: AdminOperationsRouterDeps): R
         total_active: totalForecastsAndPrefs,
       },
       audit: {
-        compras_total: comprasMapped.length,
+        compras_total: auditComprasTotal,
         compras_pending: auditComprasPending,
-        itens_total: itensMapped.length,
+        itens_total: auditItensTotal,
         itens_pending: auditItensPending,
         total_pending: auditComprasPending + auditItensPending,
       },
@@ -3335,6 +3323,8 @@ export function createAdminOperationsRouter(deps?: AdminOperationsRouterDeps): R
   const MigrateTaxonomy285PayloadSchema = z.object({
     dryRun: z.boolean().optional(),
     dry_run: z.boolean().optional(),
+    allowFrozenMigration: z.boolean().optional(),
+    allow_frozen_migration: z.boolean().optional(),
   });
 
   router.post('/migrate-taxonomy-285', async (req: Request, res: Response) => {
@@ -3353,6 +3343,21 @@ export function createAdminOperationsRouter(deps?: AdminOperationsRouterDeps): R
     }
 
     const dryRun = parsed.data.dryRun ?? parsed.data.dry_run ?? true;
+    const explicitBodyFlag =
+      parsed.data.allowFrozenMigration === true || parsed.data.allow_frozen_migration === true;
+    const explicitEnvFlag = process.env.ALLOW_FROZEN_TAXONOMY_MIGRATION_285 === 'true';
+
+    if (!dryRun && !(explicitBodyFlag && explicitEnvFlag)) {
+      res.status(403).json({
+        ok: false,
+        error: {
+          code: 'MIGRATION_FROZEN',
+          message:
+            'Migração taxonomy-285 congelada (somente dry_run permitido). Para reexecutar em modo gravação, defina ALLOW_FROZEN_TAXONOMY_MIGRATION_285=true e envie allow_frozen_migration=true.',
+        },
+      });
+      return;
+    }
 
     try {
       const result = await runTaxonomyMigration285(
@@ -3891,51 +3896,15 @@ export function createAdminOperationsRouter(deps?: AdminOperationsRouterDeps): R
     }
   });
 
-  router.put('/master-taxonomy', async (req: Request, res: Response) => {
-    const parsed = MasterTaxonomyPayloadSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({
-        ok: false,
-        error: {
-          code: 'VALIDATION_ERROR',
-          message:
-            parsed.error.issues[0]?.message ?? 'Dados inválidos para master_taxonomy.',
-          details: parsed.error.issues.map((i) => ({
-            path: i.path.join('.') || 'body',
-            message: i.message,
-          })),
-        },
-      });
-      return;
-    }
-
-    const nowIso = new Date().toISOString();
-    const normalizedPayload = {
-      locais_canonicos: Array.from(new Set(parsed.data.locais_canonicos)),
-      subcategorias_funcionais: parsed.data.subcategorias_funcionais,
-      ncm_permitidos: Array.from(new Set(parsed.data.ncm_permitidos)).sort(),
-      ncm_bloqueados: Array.from(new Set(parsed.data.ncm_bloqueados)).sort(),
-      updated_at: nowIso,
-    };
-
-    try {
-      await adapter.mergeDocumentInTransaction('master_taxonomy', 'config', () => normalizedPayload);
-      res.json({
-        ok: true,
-        config: {
-          ...normalizedPayload,
-          exists: true,
-        },
-      });
-    } catch (error) {
-      res.status(503).json({
-        ok: false,
-        error: {
-          code: 'FIRESTORE_UNAVAILABLE',
-          message: classifySafeError(error),
-        },
-      });
-    }
+  router.put('/master-taxonomy', async (_req: Request, res: Response) => {
+    res.status(410).json({
+      ok: false,
+      error: {
+        code: 'LEGACY_COLLECTION_FROZEN',
+        message:
+          'Escrita bloqueada: coleção legada master_taxonomy foi congelada. Utilize product_taxonomy.',
+      },
+    });
   });
 
   // ---------------------------------------------------------------------------
@@ -3983,66 +3952,15 @@ export function createAdminOperationsRouter(deps?: AdminOperationsRouterDeps): R
     }
   });
 
-  router.put('/rbac/roles/:role', async (req: Request, res: Response) => {
-    const paramParsed = RbacRoleParamSchema.safeParse(req.params);
-    if (!paramParsed.success) {
-      res.status(400).json({
-        ok: false,
-        error: {
-          code: 'INVALID_ROLE',
-          message: `Perfil inválido. Use um dos perfis permitidos: ${RBAC_ROLES.join(', ')}.`,
-        },
-      });
-      return;
-    }
-
-    const bodyParsed = RbacRoleUpdatePayloadSchema.safeParse(req.body);
-    if (!bodyParsed.success) {
-      res.status(400).json({
-        ok: false,
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: 'Payload inválido para atualização de permissões do perfil.',
-        },
-      });
-      return;
-    }
-
-    const { role } = paramParsed.data;
-    const nowIso = new Date().toISOString();
-
-    try {
-      const updated = await adapter.mergeDocumentInTransaction(
-        'app_roles_permissions',
-        role,
-        () => ({
-          role,
-          label: bodyParsed.data.label,
-          description: bodyParsed.data.description,
-          permissions: bodyParsed.data.permissions,
-          updated_at: nowIso,
-        }),
-      );
-
-      res.json({
-        ok: true,
-        role: {
-          role,
-          label: updated.label,
-          description: updated.description,
-          permissions: updated.permissions,
-          updated_at: nowIso,
-        },
-      });
-    } catch (error) {
-      res.status(503).json({
-        ok: false,
-        error: {
-          code: 'FIRESTORE_UNAVAILABLE',
-          message: classifySafeError(error),
-        },
-      });
-    }
+  router.put('/rbac/roles/:role', async (_req: Request, res: Response) => {
+    res.status(410).json({
+      ok: false,
+      error: {
+        code: 'LEGACY_COLLECTION_FROZEN',
+        message:
+          'Escrita bloqueada: coleção legada app_roles_permissions foi congelada. Gerencie permissões via admin_users.',
+      },
+    });
   });
 
   router.get('/rbac/user-roles', async (_req: Request, res: Response) => {

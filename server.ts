@@ -19,7 +19,6 @@ import {
 } from './src/functions/taxonomyCommercialRoutes.ts';
 import {
   createAdminMarketPriceCacheRouter,
-  createMarketPriceCacheRouter,
 } from './src/functions/marketPriceCacheRoutes.ts';
 import {
   createCleanHealthHandler,
@@ -389,9 +388,6 @@ async function createServer(): Promise<void> {
   app.use('/api/taxonomy', mobileTaxonomyRouter);
   app.use('/api/core/taxonomy', mobileTaxonomyRouter);
   app.use('/api/v1/taxonomy', mobileTaxonomyRouter);
-  const marketPriceCacheRouter = createMarketPriceCacheRouter();
-  app.use('/api/market-cache', marketPriceCacheRouter);
-  app.use('/api/core/market-cache', marketPriceCacheRouter);
   app.use('/api/intelligence', createIntelligenceRouter());
 
   // Handler final específico para qualquer /api/* inexistente ANTES do Vite/SPA (nunca retorna HTML)

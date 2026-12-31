@@ -625,10 +625,12 @@ test('POST /api/parse-text-list structured slots: extracts intent_mode, brand_hi
 });
 
 test('Legacy collections cleanup, global_products_catalog status normalization, TTL and Cloud Run env alignment', async () => {
-  // 14 coleções legadas ocultadas por padrão
-  assert.equal(LEGACY_EMPTY_ROOT_COLLECTIONS.size, 14);
+  // 16 coleções legadas ocultadas por padrão (14 originais + master_taxonomy + app_roles_permissions)
+  assert.equal(LEGACY_EMPTY_ROOT_COLLECTIONS.size, 16);
   assert.ok(LEGACY_EMPTY_ROOT_COLLECTIONS.has('store_ean_index'));
   assert.ok(LEGACY_EMPTY_ROOT_COLLECTIONS.has('recompra_admin_compras'));
+  assert.ok(LEGACY_EMPTY_ROOT_COLLECTIONS.has('master_taxonomy'));
+  assert.ok(LEGACY_EMPTY_ROOT_COLLECTIONS.has('app_roles_permissions'));
   assert.ok(!RESETTABLE_CATALOG_AND_SIMULATION_COLLECTIONS.includes('audit_shopping_sessions'));
   assert.ok(!RESETTABLE_CATALOG_AND_SIMULATION_COLLECTIONS.includes('recompra_admin_compras'));
 

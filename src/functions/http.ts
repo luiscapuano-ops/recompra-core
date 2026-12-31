@@ -1179,15 +1179,12 @@ export function createCoreHttpRouter(deps?: HttpHandlerDeps): Router {
   const userSignal = createUserSignalHandler(deps);
 
   router.get('/health', createHealthHandler());
-  router.post('/ingest-preview', createIngestPreviewHandler());
   router.options('/ingest-purchase', ingestPurchase);
   router.post('/ingest-purchase', ingestPurchase);
   router.options('/recalculate-user', recalculateUser);
   router.post('/recalculate-user', recalculateUser);
   router.options('/user-signal', userSignal);
   router.post('/user-signal', userSignal);
-  router.post('/reprocess', createReprocessHandler(deps));
-  router.post('/urgency-evaluate', createUrgencyEvaluateHandler());
 
   return router;
 }
