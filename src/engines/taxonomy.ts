@@ -588,7 +588,7 @@ const SEMANTIC_CORE_RULES: ReadonlyArray<SemanticRule> = [
     id: 'bebidas_cerveja_sem_alcool',
     priority: 92,
     match:
-      /\b(?:(?:CERVEJA|CERV\.?|HEINEKEN|BRAHMA|BUDWEISER|CORONA|STELLA|AMSTEL|BECKS|ESTRELLA|ITAIPAVA)\s+(?:[A-Z0-9./-]+\s+){0,4}(?:ZERO\s+ALC(?:OOL)?|0[.,]0%?|SEM\s+ALC(?:OOL)?|S\s*\/\s*ALC(?:OOL)?|NAO[\s-]*ALCOOLIC[OA]?|DESALCOOLIZAD[OA]?|CERO(?!\s+(?:GLUTEN|ACUCAR|AZUCAR|CARB|CALOR)))|(?:ZERO\s+ALC(?:OOL)?|SEM\s+ALC(?:OOL)?|S\s*\/\s*ALC(?:OOL)?|0[.,]0%?|NAO[\s-]*ALCOOLIC[OA]?|DESALCOOLIZAD[OA]?)\s+(?:[A-Z0-9./-]+\s+){0,2}(?:CERVEJA|CERV\.?|HEINEKEN|BRAHMA|BUDWEISER|CORONA|STELLA))\b/,
+      /\b(?:(?:CERVEJA|CERV\.?|CHOPP|CHOPE|HEINEKEN|BRAHMA|BUDWEISER|CORONA|STELLA|AMSTEL|BECKS|ESTRELLA|ITAIPAVA)\s+(?:[A-Z0-9./-]+\s+){0,4}(?:ZERO\s+ALC(?:OOL)?|0(?:[.,]0)?%|0[.,]0|SEM\s+ALC(?:OOL)?|S\s*\/\s*ALC(?:OOL)?|NAO[\s-]*ALCOOLIC[OA]?|DESALCOOLIZAD[OA]?|(?:ZERO|CERO)(?!\s+(?:DE\s+)?(?:GLUTEN|ACUCAR|AZUCAR|CARB|CARBO|CALOR|KCAL|SODIO|GORDURA|LACTOSE)))|(?:CERVEJA|CERV\.?|CHOPP|CHOPE)\s+0(?=$|[^0-9.,])|(?:ZERO\s+ALC(?:OOL)?|SEM\s+ALC(?:OOL)?|S\s*\/\s*ALC(?:OOL)?|0(?:[.,]0)?%|0[.,]0|NAO[\s-]*ALCOOLIC[OA]?|DESALCOOLIZAD[OA]?)\s+(?:[A-Z0-9./-]+\s+){0,2}(?:CERVEJA|CERV\.?|CHOPP|CHOPE|HEINEKEN|BRAHMA|BUDWEISER|CORONA|STELLA))\b/,
     exclude: /\b(?:REFRIGERANTE|COCA|GUARANA|PEPSI|SPRITE|FANTA|CHA|SUCO)\b/,
     categoria_macro: 'Bebidas',
     subcategoria: 'Cervejas',
@@ -602,7 +602,7 @@ const SEMANTIC_CORE_RULES: ReadonlyArray<SemanticRule> = [
     priority: 91,
     match:
       /\b(?:(?:CERVEJA|CERV\.?)\s+(?:[A-Z0-9./-]+\s+){0,4}(?:IPA|APA|WEISS(?:BIER)?|WEIZEN|WITBIER|ALE|STOUT|PORTER|BELGA|BELGIAN|ARTESANAL|ESPECIAL|GOLDEN|PALE\s+ALE|SESSION\s+IPA|RED\s+ALE|TRIPEL|DUBBEL|SOUR|GOSE)|GOOSE\s+ISLAND|GOOSE\s+ISLAN|HOEGAARDEN|BLUE\s+MOON|ERDINGER|PAULANER|FRANZISKANER|BADEN\s+BADEN|CERV\.?\s+BADEN|COLORADO\s+(?:APPIA|INDICA|CAUIM|RIBEIRAO|DEMOISELLE)|PATAGONIA\s+(?:IPA|WEISSE|AMBER|BOHEMIAN)|LAGUNITAS|WALS|LEFFE|DUVEL|CHIMAY|LA\s+CHOUFFE|DELIRIUM)\b/,
-    exclude: /\b(?:GUARANA\s+ANTARCTICA|CHA\s+PRONTO|ICE\s+TEA|ZERO\s+ALCOOL|SEM\s+ALC(?:OOL)?|0[.,]0)\b/,
+    exclude: /\b(?:GUARANA\s+ANTARCTICA|CHA\s+PRONTO|ICE\s+TEA|ZERO\s+ALCOOL|SEM\s+ALC(?:OOL)?|0[.,]0|0%)\b/,
     categoria_macro: 'Bebidas',
     subcategoria: 'Cervejas',
     produto_generico: 'Cerveja Artesanal / IPA / Especiais',
@@ -615,7 +615,7 @@ const SEMANTIC_CORE_RULES: ReadonlyArray<SemanticRule> = [
     priority: 90,
     match:
       /\b(?:CERVEJA|CERV\.?|HEINEKEN|BRAHMA|SKOL|AMSTEL|STELLA\s+ARTOIS|CORONA\s+EXTRA|CORONA\s+CERV(?:EJA)?|BUDWEISER|SPATEN|EISENBAHN|BOHEMIA|COLORADO|BECKS|ORIGINAL\s+PILSEN|SERRA\s+MALTE|DEVASSA|IMPERIO|PETRA|CHOPP)\b/,
-    exclude: /\b(?:GUARANA\s+ANTARCTICA|CHA\s+PRONTO|ICE\s+TEA|ZERO\s+ALCOOL|SEM\s+ALC(?:OOL)?|0[.,]0)\b/,
+    exclude: /\b(?:GUARANA\s+ANTARCTICA|CHA\s+PRONTO|ICE\s+TEA|ZERO\s+ALCOOL|SEM\s+ALC(?:OOL)?|0[.,]0|0%)\b/,
     categoria_macro: 'Bebidas',
     subcategoria: 'Cervejas',
     produto_generico: 'Cerveja Lager / Puro Malte',
@@ -3739,8 +3739,15 @@ export function hasExplicitAlcoholFreeEvidence(texts: ReadonlyArray<unknown>): b
       .trim();
     if (!upper) continue;
 
-    // 0.0 / 0,0 / 0.0% / 0,0% como token numérico isolado (evita 350.0, 10.0 etc.)
-    if (/(?:^|[^0-9.,])0[.,]0%?(?=$|[^0-9])/.test(upper)) {
+    // 0.0 / 0,0 / 0.0% / 0,0% / 0% como token numérico isolado (evita 350.0, 10.0, 350ml, 600ml etc.)
+    if (/(?:^|[^0-9.,])0(?:[.,]0)?%(?=$|[^0-9])/.test(upper)) {
+      return true;
+    }
+    if (/(?:^|[^0-9.,])0[.,]0(?=$|[^0-9])/.test(upper)) {
+      return true;
+    }
+    // CERVEJA 0 / CERV 0 / CHOPP 0 (0 isolado, sem casa decimal de volume)
+    if (/\b(?:CERVEJA|CERV\.?|CHOPP|CHOPE)\s+0(?=$|[^0-9.,])/.test(upper)) {
       return true;
     }
     // SEM ALCOOL / SEM ALC / S/ ALC / S/ALCOOL / S ALC / S ALCOOL
@@ -3759,9 +3766,17 @@ export function hasExplicitAlcoholFreeEvidence(texts: ReadonlyArray<unknown>): b
     ) {
       return true;
     }
-    // CERO (somente quando não acompanhado de atributo nutricional/calórico)
+    // ZERO em contexto de cerveja (sem atributo nutricional/calórico) ou CERO
     if (
-      /\bCERO\b(?!\s+(?:GLUTEN|ACUCAR|AZUCAR|CARB|CARBO|CALOR|KCAL|SODIO|GORDURA|LACTOSE))/.test(
+      /\b(?:CERVEJA|CERV\.?|CHOPP|CHOPE)\b/.test(upper) &&
+      /\bZERO\b(?!\s+(?:DE\s+)?(?:GLUTEN|ACUCAR|AZUCAR|CARB|CARBO|CALOR|KCAL|SODIO|GORDURA|LACTOSE))/.test(
+        upper,
+      )
+    ) {
+      return true;
+    }
+    if (
+      /\bCERO\b(?!\s+(?:DE\s+)?(?:GLUTEN|ACUCAR|AZUCAR|CARB|CARBO|CALOR|KCAL|SODIO|GORDURA|LACTOSE))/.test(
         upper,
       )
     ) {

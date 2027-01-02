@@ -814,11 +814,36 @@ export interface ResolvedThreeTierPrices {
 }
 
 /**
+ * Detecta distorção severa de escala entre preço promocional/vigente e preço regular
+ * (ex.: erro de preço unitário/centavos na VTEX derrubando item de ~R$ 130 para R$ 0,99).
+ * Regra 100% geral e determinística (zero hardcoding por marca, SKU ou rede):
+ * - Desconto extremo acima de 75% (`candidatePrice < regularPrice * 0.25`), OU
+ * - Preço promocional/unitário irreal (< R$ 1,00) quando o preço regular é >= R$ 15,00.
+ */
+export function isPromoScaleOutlier(
+  candidatePrice: number | null | undefined,
+  regularPrice: number | null | undefined,
+): boolean {
+  if (
+    typeof candidatePrice !== 'number' ||
+    !Number.isFinite(candidatePrice) ||
+    candidatePrice <= 0 ||
+    typeof regularPrice !== 'number' ||
+    !Number.isFinite(regularPrice) ||
+    regularPrice <= 0
+  ) {
+    return false;
+  }
+  if (candidatePrice >= regularPrice) return false;
+  return candidatePrice < regularPrice * 0.25 || (candidatePrice < 1 && regularPrice >= 15);
+}
+
+/**
  * Normaliza deterministicamente as 3 camadas de preço de um SKU:
  * - `regular_price`: preço cheio / "de"
- * - `promo_price`: preço promocional aberto estritamente menor que `regular_price`
+ * - `promo_price`: preço promocional aberto estritamente menor que `regular_price` (descartado se outlier de escala)
  * - `price`: menor preço aberto sem clube (`promo_price ?? regular_price`)
- * - `loyalty_price`: preço público de clube/fidelidade estritamente menor que `price`
+ * - `loyalty_price`: preço público de clube/fidelidade estritamente menor que `price` (descartado se outlier de escala)
  */
 export function resolveThreeTierPrices(input: {
   price?: unknown;
@@ -855,9 +880,16 @@ export function resolveThreeTierPrices(input: {
     };
   }
 
-  const promoPrice = openPrice < regularPrice ? openPrice : null;
+  const rawPromoCandidate = openPrice < regularPrice ? openPrice : null;
+  const promoPrice =
+    rawPromoCandidate !== null && !isPromoScaleOutlier(rawPromoCandidate, regularPrice)
+      ? rawPromoCandidate
+      : null;
   const price = promoPrice ?? regularPrice;
-  const loyaltyPrice = rawLoyalty !== null && rawLoyalty < price ? rawLoyalty : null;
+  const loyaltyPrice =
+    rawLoyalty !== null && rawLoyalty < price && !isPromoScaleOutlier(rawLoyalty, regularPrice)
+      ? rawLoyalty
+      : null;
 
   return {
     price,
@@ -1125,9 +1157,20 @@ export function extractVtexThreeTierPrices(
     return { price: null, regular_price: null, promo_price: null, loyalty_price: null };
   }
 
-  const openPrice = readPositivePrice(commOffer.Price ?? commOffer.spotPrice);
+  const rawOpenPrice = readPositivePrice(
+    commOffer.Price ?? commOffer.spotPrice ?? commOffer.SpotPrice,
+  );
   const regularPrice =
-    readPositivePrice(commOffer.ListPrice ?? commOffer.PriceWithoutDiscount) ?? openPrice;
+    readPositivePrice(commOffer.ListPrice ?? commOffer.PriceWithoutDiscount) ?? rawOpenPrice;
+  // Trava de sanidade contra `promo_outlier_escala` na VTEX: se `Price` estiver grotescamente
+  // descolado do `ListPrice`/`PriceWithoutDiscount` (ex.: R$ 0,99 vs R$ 129,90), descarta o preço
+  // promocional corrompido e mantém o `regular_price` consistente como base aberta e de teasers.
+  const openPrice =
+    rawOpenPrice !== null &&
+    regularPrice !== null &&
+    isPromoScaleOutlier(rawOpenPrice, regularPrice)
+      ? regularPrice
+      : rawOpenPrice;
 
   const loyaltyCandidates: number[] = [];
   const rawTeasers: unknown[] = [
@@ -2297,10 +2340,22 @@ export function extractCommercialMeasureFromTitleForShopify(title: string): {
   };
 }
 
+function normalizeShopifyCategoryRankKey(productType: string | undefined | null): string {
+  if (!productType) return '__sem_categoria__';
+  const cleaned = productType
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || '__sem_categoria__';
+}
+
 /**
  * Extrai registros unificados de `store_sku_index` (`stmarche__${store_sku_id}`, com `gtin: null`
  * quando `variants[0].barcode` vem vazio) e ofertas de atualização em lote do St. Marche
  * via Shopify `/products.json?limit=250&page=...` — sem loop de EAN e sem chamadas de IA.
+ * O `category_rank` reinicia em `1` por categoria/coleção (`product_type`) preservando a ordem nativa.
  */
 export function parseStMarcheProductsBatchPage(params: {
   payload: unknown;
@@ -2308,6 +2363,7 @@ export function parseStMarcheProductsBatchPage(params: {
   deparaBySku?: ReadonlyMap<string, { catalog_id: string | null; product_type_key: string | null }>;
   taxonomyMatcher?: StoreCategoryTaxonomyMatcher | null;
   rankOffset?: number;
+  rankCounterByCategory?: Map<string, number>;
 }): {
   productsScanned: number;
   skuRecords: StoreSkuIndexRecord[];
@@ -2326,6 +2382,7 @@ export function parseStMarcheProductsBatchPage(params: {
     typeof params.rankOffset === 'number' && Number.isFinite(params.rankOffset) && params.rankOffset >= 0
       ? Math.floor(params.rankOffset)
       : 0;
+  const categoryCounters = params.rankCounterByCategory ?? new Map<string, number>();
   const skuByDocId = new Map<string, StoreSkuIndexRecord>();
   const offers: IndexedMarketOfferUpsert[] = [];
   let productsScanned = 0;
@@ -2337,7 +2394,6 @@ export function parseStMarcheProductsBatchPage(params: {
     const title = readStr(prod, ['title', 'name']);
     if (!title) continue;
     productsScanned += 1;
-    const categoryRank = baseRankOffset + rawIdx + 1;
 
     const handle = readStr(prod, ['handle']);
     const productId =
@@ -2346,6 +2402,16 @@ export function parseStMarcheProductsBatchPage(params: {
         : readStr(prod, ['id']);
     const brand = readStr(prod, ['vendor', 'brand']) || undefined;
     const productType = readStr(prod, ['product_type', 'type']) || undefined;
+
+    let categoryRank: number;
+    if (!params.rankCounterByCategory && baseRankOffset > 0 && !productType) {
+      categoryRank = baseRankOffset + rawIdx + 1;
+    } else {
+      const catKey = normalizeShopifyCategoryRankKey(productType);
+      const nextRank = (categoryCounters.get(catKey) ?? 0) + 1;
+      categoryCounters.set(catKey, nextRank);
+      categoryRank = nextRank;
+    }
     const images = Array.isArray(prod.images) ? prod.images : [];
     const firstImgObj =
       images.length > 0 && images[0] && typeof images[0] === 'object'
@@ -2958,11 +3024,22 @@ export class FirestoreStoreSkuIndexStore implements StoreSkuIndexStore {
           ? existingKey
           : payload.mapped_product_type_key;
 
+        const existingValidRank =
+          typeof existingData?.category_rank === 'number' &&
+          Number.isFinite(existingData.category_rank) &&
+          existingData.category_rank >= 1
+            ? Math.floor(existingData.category_rank)
+            : null;
+        const effectivePayload =
+          payload.category_rank === null && existingValidRank !== null
+            ? { ...payload, category_rank: existingValidRank }
+            : payload;
+
         if (
           snapExists &&
           shouldSkipRedundantStoreSkuWrite({
             existingData,
-            incomingRecord: payload as unknown as Record<string, unknown>,
+            incomingRecord: effectivePayload as unknown as Record<string, unknown>,
             effectiveMappedProductTypeKey: effectiveMappedKey,
             nowMs,
           })
@@ -2982,10 +3059,10 @@ export class FirestoreStoreSkuIndexStore implements StoreSkuIndexStore {
             mapped_product_type_key: _omitPtk,
             mapping_source: _omitSource,
             ...safeUpdate
-          } = payload;
+          } = effectivePayload;
           batch.set(ref, safeUpdate, { merge: true });
         } else {
-          batch.set(ref, payload, { merge: true });
+          batch.set(ref, effectivePayload, { merge: true });
         }
         batchOps += 1;
       }
@@ -3219,10 +3296,20 @@ export class InMemoryStoreSkuIndexStore implements StoreSkuIndexStore {
         : normalized.mapped_product_type_key;
 
       if (existing) {
+        const existingValidRank =
+          typeof existing.category_rank === 'number' &&
+          Number.isFinite(existing.category_rank) &&
+          existing.category_rank >= 1
+            ? Math.floor(existing.category_rank)
+            : null;
+        const effectiveIncoming =
+          normalized.category_rank === null && existingValidRank !== null
+            ? { ...normalized, category_rank: existingValidRank }
+            : normalized;
         if (
           shouldSkipRedundantStoreSkuWrite({
             existingData: existing as unknown as Record<string, unknown>,
-            incomingRecord: normalized as unknown as Record<string, unknown>,
+            incomingRecord: effectiveIncoming as unknown as Record<string, unknown>,
             effectiveMappedProductTypeKey: effectiveMappedKey,
           })
         ) {
@@ -3232,7 +3319,7 @@ export class InMemoryStoreSkuIndexStore implements StoreSkuIndexStore {
         updated += 1;
         this.docs.set(docId, {
           ...existing,
-          ...normalized,
+          ...effectiveIncoming,
           ...(preserveExistingKey
             ? {
                 mapped_product_type_key: existing.mapped_product_type_key,
@@ -4120,7 +4207,15 @@ async function syncGpaDepartmentEanIndex(params: {
       bodyObj = null;
     }
 
-    const products = Array.isArray(bodyObj?.products) ? bodyObj!.products : [];
+    const nestedContent =
+      bodyObj?.content && typeof bodyObj.content === 'object' && !Array.isArray(bodyObj.content)
+        ? (bodyObj.content as Record<string, unknown>)
+        : null;
+    const products = Array.isArray(bodyObj?.products)
+      ? bodyObj!.products
+      : Array.isArray(nestedContent?.products)
+        ? (nestedContent!.products as unknown[])
+        : [];
     const responseTotalPages =
       typeof bodyObj?.totalPages === 'number' && Number.isFinite(bodyObj.totalPages)
         ? Math.max(1, Math.floor(bodyObj.totalPages))
@@ -4676,6 +4771,7 @@ async function syncStMarcheBatchPrices(params: {
   let completedCycle = false;
   let pausedWafStatus: number | null = null;
   const bestRankBySkuDocId = new Map<string, number>();
+  const rankCounterByCategory = new Map<string, number>();
 
   for (let step = 0; step < params.maxPages; step += 1) {
     const url = `https://www.marche.com.br/products.json?limit=${SHOPIFY_PRODUCTS_MAX_LIMIT}&page=${currentPage}`;
@@ -4708,13 +4804,12 @@ async function syncStMarcheBatchPrices(params: {
       break;
     }
 
-    const pageRankOffset = (currentPage - 1) * SHOPIFY_PRODUCTS_MAX_LIMIT;
     const parsed = parseStMarcheProductsBatchPage({
       payload,
       nowIso: params.nowIso,
       deparaBySku,
       taxonomyMatcher: params.taxonomyMatcher,
-      rankOffset: pageRankOffset,
+      rankCounterByCategory,
     });
 
     if (parsed.productsScanned === 0) {

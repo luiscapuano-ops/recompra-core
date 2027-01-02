@@ -1445,9 +1445,27 @@ export function createStoreSkuLayer1And2Resolver(params: {
     categoryTreeIndex,
     layer3Classifier,
     resolveLayers1And2(input) {
-      const layer1Key = resolveLayer1(input.gtin);
-      if (layer1Key) {
-        return { mapped_product_type_key: layer1Key, mapping_source: 'catalog_gtin' };
+      const layer1 = resolveLayer1WithMeta(input.gtin);
+      if (layer1) {
+        const inputRec = input as Record<string, unknown>;
+        const rawTitle = readStr(inputRec, [
+          'store_product_name',
+          'product_name',
+          'descricao',
+          'nome',
+        ]);
+        const rawPaths = extractSkuCategorySignals(inputRec).candidatePaths;
+        const contradictoryBeerGtin =
+          !layer1.manualOverride &&
+          Boolean(rawTitle) &&
+          isContradictoryBeerAlcoholGtinMapping({
+            gtinMappedKey: layer1.key,
+            storeProductName: rawTitle,
+            storeCategoryPaths: rawPaths,
+          });
+        if (!contradictoryBeerGtin) {
+          return { mapped_product_type_key: layer1.key, mapping_source: 'catalog_gtin' };
+        }
       }
       const layer2Key = resolveLayer2(input.network, input as Record<string, unknown>);
       if (layer2Key) {
@@ -1506,20 +1524,27 @@ export function createStoreSkuLayer1And2Resolver(params: {
         if (layer1.manualOverride || !storeProductName) {
           return { mapped_product_type_key: layer1.key, mapping_source: 'catalog_gtin' };
         }
+        const contradictoryBeerGtin = isContradictoryBeerAlcoholGtinMapping({
+          gtinMappedKey: layer1.key,
+          storeProductName,
+          storeCategoryPaths: candidatePaths,
+        });
         const l1Profile = layer3Classifier.profileByKey.get(layer1.key) ?? null;
-        const l1Compatible = l1Profile
-          ? isSkuTitleCompatibleWithProfile({
-              network: input.network,
-              storeProductName,
-              brand,
-              measurementUnit,
-              unitMultiplier,
-              storeCategoryPaths: candidatePaths,
-              profile: l1Profile,
-              knownProductHeadNouns: layer3Classifier.knownProductHeadNouns,
-              requireDistinctiveToken: false,
-            })
-          : true;
+        const l1Compatible =
+          !contradictoryBeerGtin &&
+          (l1Profile
+            ? isSkuTitleCompatibleWithProfile({
+                network: input.network,
+                storeProductName,
+                brand,
+                measurementUnit,
+                unitMultiplier,
+                storeCategoryPaths: candidatePaths,
+                profile: l1Profile,
+                knownProductHeadNouns: layer3Classifier.knownProductHeadNouns,
+                requireDistinctiveToken: false,
+              })
+            : true);
         const l3Check = runLayer3({ useGroupScope: false, useCandidates: false });
         if (
           l3Check &&
@@ -3019,11 +3044,120 @@ const WHITE_WINE_GRAPE_PATTERN =
 const RED_WINE_GRAPE_PATTERN =
   /\b(?:cabernet\s+sauvignon|cabernet\s+franc|cabernet|malbec|merlot|carmenere|pinot\s+noir|syrah|shiraz|tannat|tempranillo|sangiovese|chianti|nebbiolo|barolo|brunello|barbera|primitivo|zinfandel|grenache|garnacha|mourvedre|monastrell|touriga\s+nacional|baga|bonarda|petit\s+verdot|nero\s+d\s*avola|montepulciano|valpolicella|amarone|bordeaux|rioja)\b/;
 
+function normalizeTextPreservingNumericPunctuation(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Detecta marcadores conceituais de cerveja sem álcool preservando pontuação numérica
+ * (`0.0`, `0,0`, `0%`, `0.0%`, `0,0%`, `sem alcool`, `zero alcool`, `zero`, `cerveja 0`,
+ * `s/ alc`, `nao alcoolica`, `alcohol free`), com fronteiras seguras para não confundir
+ * volumes (`350ml`, `600ml`) nem atributos nutricionais (`zero acucar`, `zero gluten`, `zero carb`).
+ */
+export function hasBeerAlcoholFreeMarker(rawText: string): boolean {
+  const norm = normalizeTextPreservingNumericPunctuation(rawText);
+  if (!norm) return false;
+  if (
+    /\b(?:sem\s+alc(?:ool)?|zero\s+alc(?:ool)?|nao[\s-]*alcoolic[oa]?|non[\s-]*alcoholic|s\s*\/\s*alc(?:ool)?|s\s+alc(?:ool)?|desalcoolizad[oa]?|alcool[\s-]*free|alcohol[\s-]*free|sin[\s-]*alcohol)\b/.test(
+      norm,
+    )
+  ) {
+    return true;
+  }
+  // 0.0 / 0,0 / 0.0% / 0,0% / 0% isolados (evita 350ml, 600ml, 10%, 4,0%, 350.0)
+  if (/(?:^|[^0-9.,])0(?:[.,]0)?%(?=$|[^0-9])/.test(norm)) {
+    return true;
+  }
+  if (/(?:^|[^0-9.,])0[.,]0(?=$|[^0-9])/.test(norm)) {
+    return true;
+  }
+  // "cerveja 0" / "chopp 0" com 0 isolado (evita "0,5l", "0,35l")
+  if (/\b(?:cerveja|cerv\.?|chopp|chope)\s+0(?=$|[^0-9.,])/.test(norm)) {
+    return true;
+  }
+  // "zero" ou "cero" sem sufixo nutricional/calórico (ex.: "zero acucar", "zero gluten", "zero carb")
+  if (
+    /\b(?:zero|cero)\b(?!\s+(?:de\s+)?(?:acucar(?:es)?|azucar|gluten|carb(?:o(?:idratos?)?)?|calor(?:ias?)?|kcal|sodio|gorduras?|lactose))/.test(
+      norm,
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Detecta teor alcoólico explícito positivo (> 0%) no título de uma cerveja
+ * (ex.: `4,5%`, `5%`, `5.0% ABV`, `alc 4.8%`), ignorando `0%`, `100% malte` e descontos (`20% off`).
+ */
+export function hasExplicitPositiveAbvMarker(rawText: string): boolean {
+  const norm = normalizeTextPreservingNumericPunctuation(rawText);
+  if (!norm) return false;
+
+  const percentRegex =
+    /(?:^|[^0-9.,])(\d{1,2}(?:[.,]\d{1,2})?)\s*%(?:\s*(?:abv|vol|alc(?:ool)?|gl))?(?=$|[^a-z0-9])/g;
+  let match: RegExpExecArray | null;
+  while ((match = percentRegex.exec(norm)) !== null) {
+    const value = Number(match[1]!.replace(',', '.'));
+    if (!Number.isFinite(value) || value <= 0 || value > 20) continue;
+    const afterSlice = norm.slice(match.index + match[0].length, match.index + match[0].length + 24);
+    if (/^\s*(?:off|desc|desconto|malte|puro|cevada|trigo|natural|gratis)\b/.test(afterSlice)) {
+      continue;
+    }
+    return true;
+  }
+
+  const abvRegex = /\b(?:abv|teor\s+alcoolico|alc\.?)\s*[:=]?\s*(\d{1,2}(?:[.,]\d{1,2})?)\b/g;
+  let abvMatch: RegExpExecArray | null;
+  while ((abvMatch = abvRegex.exec(norm)) !== null) {
+    const value = Number(abvMatch[1]!.replace(',', '.'));
+    if (Number.isFinite(value) && value > 0 && value <= 20) return true;
+  }
+  return false;
+}
+
+/**
+ * Trava conceitual contra herança de GTIN contraditório entre cerveja alcoólica e sem álcool:
+ * - Impede aplicar GTIN mapeado como `cervejas__cerveja_sem_alcool` em SKU cujo título indica
+ *   cerveja alcoólica (ABV > 0% explícito ou ausência total de qualquer marcador sem álcool).
+ * - Impede também o sentido inverso (GTIN de cerveja alcoólica sobrescrevendo título explícito
+ *   `0.0%` / `sem alcool` / `zero`).
+ */
+export function isContradictoryBeerAlcoholGtinMapping(params: {
+  gtinMappedKey: string;
+  storeProductName: string;
+  storeCategoryPaths?: ReadonlyArray<string>;
+}): boolean {
+  const key = params.gtinMappedKey.trim().toLowerCase();
+  if (!key.startsWith('cervejas__')) return false;
+  const rawTitle = params.storeProductName.trim();
+  if (!rawTitle) return false;
+
+  const titleHasAlcoholFree = hasBeerAlcoholFreeMarker(rawTitle);
+  const titleHasPositiveAbv = hasExplicitPositiveAbvMarker(rawTitle);
+
+  if (key === 'cervejas__cerveja_sem_alcool') {
+    if (titleHasPositiveAbv) return true;
+    const categoryText = (params.storeCategoryPaths ?? []).join(' ');
+    const categoryHasAlcoholFree = hasBeerAlcoholFreeMarker(categoryText);
+    return !titleHasAlcoholFree && !categoryHasAlcoholFree;
+  }
+
+  // GTIN de cerveja alcoólica vs título explicitamente sem álcool
+  return titleHasAlcoholFree && !titleHasPositiveAbv;
+}
+
 /**
  * Cascatas determinísticas de bebidas alcoólicas com precedência estrita por especificidade
  * usando EXCLUSIVAMENTE as chaves canônicas oficiais do Bloco 1.
  */
 function classifyAlcoholicBeverageCascade(params: {
+  rawStoreProductName: string;
   fullNameNorm: string;
   categoryNorm: string;
   headInfo: SyntacticHeadInfo;
@@ -3031,7 +3165,15 @@ function classifyAlcoholicBeverageCascade(params: {
   activeTaxonomyKeys: ReadonlySet<string>;
   allowedCandidates: ReadonlySet<string> | null;
 }): { mapped_product_type_key: string; confidence: number } | null {
-  const { fullNameNorm, categoryNorm, headInfo, measureSignal, activeTaxonomyKeys, allowedCandidates } = params;
+  const {
+    rawStoreProductName,
+    fullNameNorm,
+    categoryNorm,
+    headInfo,
+    measureSignal,
+    activeTaxonomyKeys,
+    allowedCandidates,
+  } = params;
   if (!fullNameNorm) return null;
   if (hasBazaarUtensilHeadOrPhrase(headInfo, fullNameNorm)) return null;
   if (SCOTCH_BRITE_OR_SPONGE_PATTERN.test(fullNameNorm)) return null;
@@ -3062,8 +3204,11 @@ function classifyAlcoholicBeverageCascade(params: {
     (/\bcervejas?\b/.test(categoryNorm) && !/\b(?:vinho|espumante|gin|vodka|whisky|cachaca|licor|refrigerante|agua|suco)\b/.test(fullNameNorm));
 
   if (looksLikeBeer) {
-    // 1.1 Sem álcool (prioridade máxima)
-    if (/\b(?:sem\s+alcool|zero\s+alcool|nao\s+alcoolic[oa]|s\s+alc|0\s*0|alcool\s+free|alcohol\s+free)\b/.test(fullNameNorm) || /\b0[.,]0\s*%?/.test(fullNameNorm)) {
+    // 1.1 Sem álcool (prioridade máxima — antes de qualquer estilo: Lager, Pilsen, IPA, Weiss, Malzbier etc.)
+    if (
+      hasBeerAlcoholFreeMarker(rawStoreProductName) &&
+      !hasExplicitPositiveAbvMarker(rawStoreProductName)
+    ) {
       const m = pick('cervejas__cerveja_sem_alcool', 0.96);
       if (m) return m;
     }
@@ -3101,10 +3246,18 @@ function classifyAlcoholicBeverageCascade(params: {
       const m = pick('cervejas__cerveja_pilsen', 0.9);
       if (m) return m;
     }
-    // 1.4 Último recurso da cascata de cervejas: cerveja_outras_especiais
+    if (
+      /\b(?:sour|catharina\s+sour|gose|lambic|kriek|saison|barley\s+wine|kolsch|altbier|rauchbier|farmhouse|fruit\s+beer|radler|artesanal|artesanais|especial|especiais|craft)\b/.test(
+        fullNameNorm,
+      )
+    ) {
+      const m = pick('cervejas__cerveja_outras_especiais', 0.89);
+      if (m) return m;
+    }
+    // 1.4 Fallback padrão para cervejas sem estilo artesanal/especial explícito: Lager / Puro Malte
     const fallbackBeer =
-      pick('cervejas__cerveja_outras_especiais', 0.85) ??
-      pick('cervejas__cerveja_lager_puro_malte', 0.8);
+      pick('cervejas__cerveja_lager_puro_malte', 0.88) ??
+      pick('cervejas__cerveja_outras_especiais', 0.8);
     if (fallbackBeer) return fallbackBeer;
   }
 
@@ -3348,6 +3501,7 @@ export function classifyStoreSkuDeterministicallyByTaxonomy(params: {
 
   // 3D) Alcoólicos (blindados contra bazar/utensílios/esponja/carnes)
   const alcoholMatch = classifyAlcoholicBeverageCascade({
+    rawStoreProductName: params.storeProductName,
     fullNameNorm: fullPhraseInfo.exactNorm,
     categoryNorm,
     headInfo,

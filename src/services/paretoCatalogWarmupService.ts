@@ -1975,14 +1975,30 @@ export async function runParetoWarmupBatch(
     }
 
     const seenSet = new Set<string>(checkpoint.seen_sku_keys_by_network[netMeta.slug] ?? []);
-    const selectedSkus: ParetoCollectedSku[] = [];
+    const selectedSkus: Array<{ sku: ParetoCollectedSku; categoryRank: number }> = [];
+    const paretoPageRankOffset = (Math.max(1, page) - 1) * Math.max(1, pageSize);
+    const stMarcheCatRankCounter = new Map<string, number>();
 
-    for (const sku of fetchedSkus) {
+    for (let rawIdx = 0; rawIdx < fetchedSkus.length; rawIdx += 1) {
+      const sku = fetchedSkus[rawIdx]!;
+      let categoryRank: number;
+      if (sku.rede_slug === 'stmarche') {
+        const catKey = (sku.store_category_path ?? '__sem_categoria__')
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase()
+          .replace(/\s+/g, ' ')
+          .trim() || '__sem_categoria__';
+        categoryRank = (stMarcheCatRankCounter.get(catKey) ?? 0) + 1;
+        stMarcheCatRankCounter.set(catKey, categoryRank);
+      } else {
+        categoryRank = paretoPageRankOffset + rawIdx + 1;
+      }
       if (selectedSkus.length >= remainingTargetForNet) break;
       const dedupKey = buildSkuDedupKey(sku);
       if (seenSet.has(dedupKey)) continue;
       seenSet.add(dedupKey);
-      selectedSkus.push(sku);
+      selectedSkus.push({ sku, categoryRank });
     }
 
     const sliceNowIso = nowFn().toISOString();
@@ -1996,7 +2012,7 @@ export async function runParetoWarmupBatch(
     // 1) Upsert determinístico e unificado em `store_sku_index` (`${network}__${store_sku_id}`)
     //    para TODOS os SKUs coletados (com ou sem EAN, nas 4 redes incluindo St. Marche),
     //    SEM gravar em `global_products_catalog` e SEM chamar Gemini em lote.
-    for (const sku of selectedSkus) {
+    for (const { sku, categoryRank } of selectedSkus) {
       const storeSkuId =
         sku.sku?.trim() ||
         sku.product_id?.trim() ||
@@ -2047,9 +2063,11 @@ export async function runParetoWarmupBatch(
           measurement_unit: sku.measurement_unit ?? null,
           unit_multiplier: sku.unit_multiplier ?? null,
           price: sku.effective_price,
+          regular_price: sku.regular_price,
           in_stock: sku.available,
           image_url: sku.image_url,
           product_url: sku.source_url,
+          category_rank: categoryRank,
           mapped_product_type_key: mappedProductTypeKey,
           ...(mappingSource ? { mapping_source: mappingSource } : {}),
           updated_at: sliceNowIso,
