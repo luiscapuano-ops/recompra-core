@@ -96,6 +96,7 @@ export const DEFAULT_BATCH_MAX_JITTER_MS = BATCH_HUMAN_MAX_JITTER_MS;
 export const SHOPIFY_PRODUCTS_MAX_LIMIT = 250;
 export const FIRESTORE_WRITE_BATCH_CHUNK = 400;
 export const NIGHTLY_SLICE_MAX_PAGES = 18;
+export const NIGHTLY_SLICE_MAX_PAGES_VTEX = 36;
 export const MAX_NIGHTLY_FAILED_ATTEMPTS_PER_NETWORK = 3;
 /** TTL de frescor para higienização de estoque (48h alinhado ao ciclo de atualização) */
 export const STALE_STOCK_TTL_HOURS = 48;
@@ -282,7 +283,7 @@ export interface StoreSkuIndexRecord {
   stale_marked_at?: string | null;
 }
 
-export const STORE_SKU_SKIP_WRITE_TTL_MS = 24 * 60 * 60 * 1000;
+export const STORE_SKU_SKIP_WRITE_TTL_MS = 12 * 60 * 60 * 1000;
 const STALE_STOCK_HYGIENE_MAX_DOCS_PER_RUN = 2_000;
 const NIGHTLY_CLOSURE_BACKFILL_MAX_DOCS = 2_000;
 const MANUAL_OVERRIDE_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -388,7 +389,7 @@ function normalizeComparableLowerString(value: unknown): string | null {
  * - Pula apenas quando TODOS os campos comerciais relevantes permanecem idênticos
  *   (`price`, `regular_price`, `promo_price`, `loyalty_price`, `in_stock`, `store_product_name`,
  *   `image_url`, `category_rank`, `gtin`, `mapped_product_type_key`)
- *   E o `last_seen_at` atual do documento tem menos de 24h (margem segura dentro do TTL de 36h).
+ *   E o `last_seen_at` atual do documento tem menos de 12h (alinhado ao corte de frescor de 36h).
  */
 export function shouldSkipRedundantStoreSkuWrite(params: {
   existingData: Record<string, unknown> | null | undefined;
@@ -1699,20 +1700,20 @@ function applyBestCategoryRankInRun(
 }
 
 export interface ExtractVtexSubcategoryLeavesOptions {
-  /** Profundidade máxima padrão na árvore VTEX (padrão: `3`, preservando comportamento das demais redes) */
+  /** Profundidade máxima padrão na árvore VTEX (padrão: `2` — evita folhas L1 gigantes e folhas L3 minúsculas) */
   maxDepth?: number;
-  /** Override de profundidade por departamento raiz (ex.: Oba usa nível 1 nos demais e nível 2 em `11` MERCEARIA) */
+  /** Override opcional de profundidade por departamento raiz */
   depthByRootDepartmentId?: Readonly<Record<string, number>>;
 }
 
-export const OBA_VTEX_MERCEARIA_DEPT_ID = '11';
-export const OBA_VTEX_LEAF_STRATEGY = 'dept_l1_mercearia_l2_v1';
-export const OBA_VTEX_LEAF_OPTIONS: ExtractVtexSubcategoryLeavesOptions = {
-  maxDepth: 1,
-  depthByRootDepartmentId: {
-    [OBA_VTEX_MERCEARIA_DEPT_ID]: 2,
-  },
+export const VTEX_DEFAULT_LEAF_STRATEGY = 'dept_l2_v1';
+export const VTEX_DEFAULT_LEAF_OPTIONS: ExtractVtexSubcategoryLeavesOptions = {
+  maxDepth: 2,
 };
+
+export const OBA_VTEX_MERCEARIA_DEPT_ID = '11';
+export const OBA_VTEX_LEAF_STRATEGY = VTEX_DEFAULT_LEAF_STRATEGY;
+export const OBA_VTEX_LEAF_OPTIONS: ExtractVtexSubcategoryLeavesOptions = VTEX_DEFAULT_LEAF_OPTIONS;
 
 /**
  * Extrai recursivamente as subcategorias/departamentos da árvore VTEX (`/api/catalog_system/pub/category/tree/3`)
@@ -1726,7 +1727,7 @@ export function extractVtexSubcategoryLeaves(
   const defaultMaxDepth =
     typeof options?.maxDepth === 'number' && Number.isFinite(options.maxDepth)
       ? Math.max(1, Math.min(3, Math.trunc(options.maxDepth)))
-      : 3;
+      : 2;
   const depthOverrides = options?.depthByRootDepartmentId;
   const leaves: VtexSubcategoryLeaf[] = [];
   const seenPaths = new Set<string>();
@@ -3701,10 +3702,11 @@ async function syncVtexSubcategoryEanIndex(params: {
     };
   }
 
-  const leaves =
-    params.network === 'oba'
-      ? extractVtexSubcategoryLeaves(treePayload, OBA_VTEX_LEAF_OPTIONS)
-      : extractVtexSubcategoryLeaves(treePayload);
+  const activeLeafStrategy =
+    params.network === 'oba' ? OBA_VTEX_LEAF_STRATEGY : VTEX_DEFAULT_LEAF_STRATEGY;
+  const activeLeafOptions =
+    params.network === 'oba' ? OBA_VTEX_LEAF_OPTIONS : VTEX_DEFAULT_LEAF_OPTIONS;
+  const leaves = extractVtexSubcategoryLeaves(treePayload, activeLeafOptions);
   if (leaves.length === 0) {
     return {
       network: params.network,
@@ -3727,14 +3729,12 @@ async function syncVtexSubcategoryEanIndex(params: {
   }
 
   let cursorResetReason: string | null = null;
-  const shouldResetObaStrategyCursor =
-    params.network === 'oba' &&
-    params.previousLeafStrategy !== OBA_VTEX_LEAF_STRATEGY &&
-    params.startCursor > 0;
+  const shouldResetStrategyCursor =
+    params.previousLeafStrategy !== activeLeafStrategy && params.startCursor > 0;
   let normalizedStart = Math.max(0, params.startCursor);
-  if (shouldResetObaStrategyCursor) {
+  if (shouldResetStrategyCursor) {
     normalizedStart = 0;
-    cursorResetReason = `Cursor do Oba reiniciado de ${params.startCursor} para 0 na migração de paginação (${OBA_VTEX_LEAF_STRATEGY}, ${leaves.length} nós).`;
+    cursorResetReason = `Cursor de ${params.network} reiniciado de ${params.startCursor} para 0 na migração de paginação (${activeLeafStrategy}, ${leaves.length} nós).`;
   } else if (normalizedStart >= leaves.length) {
     normalizedStart = 0;
     cursorResetReason = `Cursor (${params.startCursor}) >= total de folhas (${leaves.length}); reiniciado para 0.`;
@@ -5154,8 +5154,9 @@ export async function syncSpStoreEanIndexAndBatchPrices(
     if (typeof metrics.total_leaves === 'number' && metrics.total_leaves > 0) {
       totalLeavesByNetwork[net] = metrics.total_leaves;
     }
-    if (net === 'oba') {
-      vtexLeafStrategyByNetwork[net] = OBA_VTEX_LEAF_STRATEGY;
+    if (platform === 'vtex') {
+      vtexLeafStrategyByNetwork[net] =
+        net === 'oba' ? OBA_VTEX_LEAF_STRATEGY : VTEX_DEFAULT_LEAF_STRATEGY;
     }
     totalEanRecordsUpserted += metrics.ean_records_upserted;
     totalSkuRecordsUpserted += metrics.sku_records_upserted ?? 0;
@@ -5276,7 +5277,7 @@ function getBrtDateString(date: Date): string {
 export interface NightlyCatalogRefreshSliceOptions {
   /** Override opcional para focar em uma rede específica */
   network?: StoreSkuIndexNetworkSlug;
-  /** Máximo de páginas por bloco curto (1..20, padrão: 18) */
+  /** Máximo de páginas por bloco curto (padrão: 18 para GPA/Shopify, 36 para VTEX) */
   maxPages?: number;
   /** Força execução de 1 bloco mesmo se todas as redes já concluíram hoje */
   force?: boolean;
@@ -5416,11 +5417,6 @@ export async function runNightlyCatalogRefreshSlice(
     activeRotationOrder,
   );
 
-  const maxPages = Math.max(
-    1,
-    Math.min(20, Math.floor(options?.maxPages ?? NIGHTLY_SLICE_MAX_PAGES)),
-  );
-
   let selectedNetwork: StoreSkuIndexNetworkSlug | null = null;
   if (options?.network && isStoreSkuIndexNetwork(options.network)) {
     selectedNetwork = options.network;
@@ -5472,6 +5468,13 @@ export async function runNightlyCatalogRefreshSlice(
   const prevCursor = prevCheckpoint?.cursors_by_network?.[selectedNetwork] ?? 0;
   const hub = resolveSpCatalogHubConfig(selectedNetwork);
   const selectedPlatform = resolveStoreNetworkPlatform(selectedNetwork);
+  const defaultSliceMaxPages =
+    selectedPlatform === 'vtex' ? NIGHTLY_SLICE_MAX_PAGES_VTEX : NIGHTLY_SLICE_MAX_PAGES;
+  const maxPagesCap = Math.max(20, defaultSliceMaxPages);
+  const maxPages = Math.max(
+    1,
+    Math.min(maxPagesCap, Math.floor(options?.maxPages ?? defaultSliceMaxPages)),
+  );
   const syncOptions: StoreEanIndexSyncOptions = {
     networks: [selectedNetwork],
     ...(selectedPlatform === 'gpa'
@@ -5797,7 +5800,12 @@ export async function runNightlyCatalogRefreshSlice(
   const mergedLeafStrategyByNetwork = {
     ...(prevCheckpoint?.vtex_leaf_strategy_by_network ?? {}),
     ...(latestCheckpoint?.vtex_leaf_strategy_by_network ?? {}),
-    ...(selectedNetwork === 'oba' ? { oba: OBA_VTEX_LEAF_STRATEGY } : {}),
+    ...(selectedPlatform === 'vtex'
+      ? {
+          [selectedNetwork]:
+            selectedNetwork === 'oba' ? OBA_VTEX_LEAF_STRATEGY : VTEX_DEFAULT_LEAF_STRATEGY,
+        }
+      : {}),
   };
 
   await store

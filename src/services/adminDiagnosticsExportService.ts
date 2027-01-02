@@ -544,8 +544,11 @@ export function renderAdminDiagnosticMarkdown(
     lines.push('_Documento `config/ean_oracle_cascade_status` não encontrado._');
     lines.push('');
   } else {
-    const startedAt = readStr(oracle, 'started_at');
-    const finishedAt = readStr(oracle, 'finished_at') ?? readStr(oracle, 'updated_at');
+    const startedAt = readStr(oracle, 'last_run_started_at') ?? readStr(oracle, 'started_at');
+    const finishedAt =
+      readStr(oracle, 'last_run_finished_at') ??
+      readStr(oracle, 'finished_at') ??
+      readStr(oracle, 'updated_at');
     const scanned = readNum(oracle, 'scanned_catalog_docs');
     const missingCandidates = readNum(oracle, 'missing_ean_candidates');
     const eligible = readNum(oracle, 'eligible_missing_ean');
@@ -569,6 +572,9 @@ export function renderAdminDiagnosticMarkdown(
     const skippedNoBrand = readNum(skippedBreakdown, 'skipped_no_brand') ?? 0;
     const skippedOutOfScope = readNum(skippedBreakdown, 'skipped_out_of_scope') ?? 0;
 
+    const providerTelemetry = asRecord(oracle.provider_telemetry);
+    const rejectionCounts = asRecord(oracle.rejection_counts);
+
     lines.push(
       `- **Último lote:** início ${formatTimestampBrt(startedAt)} · término ${formatTimestampBrt(finishedAt)}`,
     );
@@ -584,6 +590,29 @@ export function renderAdminDiagnosticMarkdown(
     lines.push(
       `- **Colisões → Curadoria:** ${formatInt(collisions)} | **Sem match:** ${formatInt(unmatched)} | **Erros:** ${formatInt(errorCount)}`,
     );
+    if (providerTelemetry) {
+      const fmtProv = (key: string, label: string) => {
+        const rec = asRecord(providerTelemetry[key]);
+        const cands = readNum(rec, 'candidates_returned') ?? 0;
+        const h403 = readNum(rec, 'http_403_429') ?? 0;
+        const tout = readNum(rec, 'timeouts') ?? 0;
+        const other = readNum(rec, 'http_other_errors') ?? 0;
+        return `${label} (cand: ${formatInt(cands)}, 403/429: ${formatInt(h403)}, timeout: ${formatInt(tout)}, outros erros: ${formatInt(other)})`;
+      };
+      lines.push(
+        `- **Telemetria por provedor:** ${fmtProv('angeloni', 'Angeloni')} | ${fmtProv('supermuffato', 'Super Muffato')} | ${fmtProv('gigaatacado', 'Giga Atacado')}`,
+      );
+    }
+    if (rejectionCounts) {
+      const entries = Object.entries(rejectionCounts)
+        .filter(([, v]) => typeof v === 'number' && Number.isFinite(v) && v > 0)
+        .sort((a, b) => (b[1] as number) - (a[1] as number))
+        .slice(0, 6)
+        .map(([code, count]) => `\`${code}\`: ${formatInt(count as number)}`);
+      if (entries.length > 0) {
+        lines.push(`- **Principais rejeições de candidatos:** ${entries.join(' | ')}`);
+      }
+    }
     lines.push('');
   }
 

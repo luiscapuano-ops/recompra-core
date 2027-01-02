@@ -81,34 +81,35 @@ function makeSkuRecord(overrides: Partial<StoreSkuIndexRecord> = {}): StoreSkuIn
   };
 }
 
-test('Frente 2: shouldSkipRedundantStoreSkuWrite pula quando inalterado e < 24h, e grava quando campo muda ou >= 24h', () => {
+test('Frente 2: shouldSkipRedundantStoreSkuWrite pula quando inalterado e < 12h, e grava quando campo muda ou >= 12h', () => {
+  assert.equal(STORE_SKU_SKIP_WRITE_TTL_MS, 12 * 60 * 60 * 1000);
   const baseTimeMs = Date.parse('2026-12-30T00:00:00.000Z');
   const existing = makeSkuRecord({
     updated_at: '2026-12-30T00:00:00.000Z',
     last_seen_at: '2026-12-30T00:00:00.000Z',
   }) as unknown as Record<string, unknown>;
 
-  // 1) Inalterado + 12h depois (< 24h) -> SKIP
-  const twelveHoursLater = new Date(baseTimeMs + 12 * 3_600_000).toISOString();
+  // 1) Inalterado + 6h depois (< 12h) -> SKIP
+  const sixHoursLater = new Date(baseTimeMs + 6 * 3_600_000).toISOString();
   assert.equal(
     shouldSkipRedundantStoreSkuWrite({
       existingData: existing,
       incomingRecord: makeSkuRecord({
-        updated_at: twelveHoursLater,
-        last_seen_at: twelveHoursLater,
+        updated_at: sixHoursLater,
+        last_seen_at: sixHoursLater,
       }) as unknown as Record<string, unknown>,
     }),
     true,
   );
 
-  // 2) Inalterado + 24h e 1min depois (>= 24h) -> GRAVA para renovar dentro do TTL de 36h
-  const over24hLater = new Date(baseTimeMs + STORE_SKU_SKIP_WRITE_TTL_MS + 60_000).toISOString();
+  // 2) Inalterado + 12h e 1min depois (>= 12h) -> GRAVA para renovar com folga dentro do TTL de 36h
+  const over12hLater = new Date(baseTimeMs + STORE_SKU_SKIP_WRITE_TTL_MS + 60_000).toISOString();
   assert.equal(
     shouldSkipRedundantStoreSkuWrite({
       existingData: existing,
       incomingRecord: makeSkuRecord({
-        updated_at: over24hLater,
-        last_seen_at: over24hLater,
+        updated_at: over12hLater,
+        last_seen_at: over12hLater,
       }) as unknown as Record<string, unknown>,
     }),
     false,
@@ -133,8 +134,8 @@ test('Frente 2: shouldSkipRedundantStoreSkuWrite pula quando inalterado e < 24h,
         existingData: existing,
         incomingRecord: makeSkuRecord({
           ...patch,
-          updated_at: twelveHoursLater,
-          last_seen_at: twelveHoursLater,
+          updated_at: sixHoursLater,
+          last_seen_at: sixHoursLater,
         }) as unknown as Record<string, unknown>,
       }),
       false,

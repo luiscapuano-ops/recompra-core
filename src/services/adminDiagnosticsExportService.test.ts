@@ -88,7 +88,7 @@ function createFakeStoreEanIndexStore(
   };
 }
 
-test('Ajuste 1: extractVtexSubcategoryLeaves preserva maxDepth=3 padrão e usa L1 + Mercearia L2 para Oba', () => {
+test('Ajuste 1: extractVtexSubcategoryLeaves usa maxDepth=2 padrão (evitando L1 gigante e L3 minúscula) e aceita maxDepth=3 explícito', () => {
   const sampleTree = [
     {
       id: 2,
@@ -127,21 +127,28 @@ test('Ajuste 1: extractVtexSubcategoryLeaves preserva maxDepth=3 padrão e usa L
     },
   ];
 
-  // Padrão para demais redes (Mambo, Natural da Terra): maxDepth=3 -> retorna folhas profundas
+  // Padrão geral VTEX (Oba, Mambo, Natural da Terra): maxDepth=2
   const defaultLeaves = extractVtexSubcategoryLeaves(sampleTree);
   assert.deepEqual(
     defaultLeaves.map((l) => l.idPath),
-    ['2/20/201', '2/20/202', '2/21', '11/110/1101', '11/110/1102', '11/111', '7/70'],
+    ['2/20', '2/21', '11/110', '11/111', '7/70'],
   );
+  assert.equal(defaultLeaves[0]?.labelPath, 'Hortifruti > Frutas');
+  assert.equal(defaultLeaves[2]?.labelPath, 'Mercearia > Arroz e Grãos');
 
-  // Estratégia Oba: nível 1 para departamentos < 2.500 (Hortifruti=2, Bebidas=7) e nível 2 apenas para Mercearia (11)
+  // Estratégia Oba alinhada em maxDepth=2 (expande departamentos L1 volumosos sem descer para L3)
   const obaLeaves = extractVtexSubcategoryLeaves(sampleTree, OBA_VTEX_LEAF_OPTIONS);
   assert.deepEqual(
     obaLeaves.map((l) => l.idPath),
-    ['2', '11/110', '11/111', '7'],
+    ['2/20', '2/21', '11/110', '11/111', '7/70'],
   );
-  assert.equal(obaLeaves[0]?.labelPath, 'Hortifruti');
-  assert.equal(obaLeaves[1]?.labelPath, 'Mercearia > Arroz e Grãos');
+
+  // Override explícito maxDepth=3 continua funcional quando solicitado
+  const deepLeaves = extractVtexSubcategoryLeaves(sampleTree, { maxDepth: 3 });
+  assert.deepEqual(
+    deepLeaves.map((l) => l.idPath),
+    ['2/20/201', '2/20/202', '2/21', '11/110/1101', '11/110/1102', '11/111', '7/70'],
+  );
 });
 
 test('Ajuste 1 + 3: syncSpStoreEanIndexAndBatchPrices no Oba reseta cursor obsoleto, pagina em L1/L2 e persiste is_internal_weighable_ean e raw_ean', async () => {
@@ -259,12 +266,12 @@ test('Ajuste 1 + 3: syncSpStoreEanIndexAndBatchPrices no Oba reseta cursor obsol
   assert.ok(obaMetrics, 'deve retornar métricas do Oba');
   assert.equal(obaMetrics.total_leaves, 2);
   assert.ok(obaMetrics.cursor_reset_reason?.includes(OBA_VTEX_LEAF_STRATEGY));
-  assert.ok(requestedUrls.some((u) => u.includes('fq=C:/2/')), 'deve consultar Hortifruti nível 1');
+  assert.ok(requestedUrls.some((u) => u.includes('fq=C:/2/20/')), 'deve consultar Hortifruti nível 2');
   assert.ok(requestedUrls.some((u) => u.includes('fq=C:/11/110/')), 'deve consultar Mercearia nível 2');
   assert.equal(
     requestedUrls.some((u) => u.includes('fq=C:/2/20/201/')),
     false,
-    'não deve descer para folha nível 3 fora de Mercearia no Oba',
+    'não deve descer para folha nível 3 no Oba',
   );
 
   // Checkpoint preserva cursor do Mambo intacto e salva estratégia do Oba
@@ -717,7 +724,7 @@ test('Ajuste 4: renderAdminDiagnosticMarkdown, scrubDiagnosticText e rota HTTP a
   assert.ok(md.includes('Giga Atacado = 3'));
   assert.ok(md.includes('Colisões → Curadoria:** 2'));
   assert.ok(md.includes('## 3. Índice `store_sku_index`'));
-  assert.ok(md.includes('7/43 (`dept_l1_mercearia_l2_v1`)'));
+  assert.ok(md.includes(`7/43 (\`${OBA_VTEX_LEAF_STRATEGY}\`)`));
   assert.ok(md.includes('165'));
   assert.ok(md.includes('## 4. Últimas Coletas, Mecânicas Diárias e Erros Recentes'));
   assert.ok(md.includes('## 5. Recompra Recomenda — Amazon Brasil'));
@@ -772,4 +779,50 @@ test('Ajuste 4: renderAdminDiagnosticMarkdown, scrubDiagnosticText e rota HTTP a
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test('Frente 3.1: renderAdminDiagnosticMarkdown lê last_run_started_at/last_run_finished_at e exibe telemetria por provedor e rejeições do Oráculo de EAN', () => {
+  const fixedNow = new Date('2027-01-02T14:37:00.000Z');
+  const snapshot: AdminDiagnosticsSnapshotData = {
+    paretoStatus: null,
+    eanOracleStatus: {
+      last_run_started_at: '2027-01-02T10:00:00.000Z',
+      last_run_finished_at: '2027-01-02T10:03:20.000Z',
+      scanned_catalog_docs: 300,
+      missing_ean_candidates: 90,
+      eligible_missing_ean: 40,
+      processed_in_batch: 40,
+      enriched_count: 5,
+      remaining_missing_ean: 0,
+      skipped_ineligible: 50,
+      enriched_by_provider: { angeloni: 2, supermuffato: 2, gigaatacado: 1 },
+      collisions_flagged_to_curation: 1,
+      unmatched_count: 30,
+      error_count: 4,
+      provider_telemetry: {
+        angeloni: { requests: 40, http_403_429: 12, timeouts: 0, http_other_errors: 0, candidates_returned: 18 },
+        supermuffato: { requests: 38, http_403_429: 0, timeouts: 3, http_other_errors: 1, candidates_returned: 22 },
+        gigaatacado: { requests: 36, http_403_429: 0, timeouts: 0, http_other_errors: 0, candidates_returned: 11 },
+      },
+      rejection_counts: {
+        missing_identifiable_measure: 14,
+        brand_mismatch: 9,
+      },
+    },
+    storeEanIndexStatus: null,
+    pipelineAutomationStatus: null,
+    amazonRecomendaStatus: null,
+    networkSkuCounters: [],
+    categoryTrees: {},
+    collectionReadWarnings: [],
+  };
+
+  const md = renderAdminDiagnosticMarkdown(snapshot, fixedNow);
+  assert.ok(md.includes('início 02/01/2027 07:00:00 BRT'));
+  assert.ok(md.includes('término 02/01/2027 07:03:20 BRT'));
+  assert.ok(md.includes('Telemetria por provedor:'));
+  assert.ok(md.includes('Angeloni (cand: 18, 403/429: 12, timeout: 0, outros erros: 0)'));
+  assert.ok(md.includes('Super Muffato (cand: 22, 403/429: 0, timeout: 3, outros erros: 1)'));
+  assert.ok(md.includes('`missing_identifiable_measure`: 14'));
+  assert.ok(md.includes('`brand_mismatch`: 9'));
 });

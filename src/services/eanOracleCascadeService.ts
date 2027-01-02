@@ -182,6 +182,19 @@ export interface OracleCandidateGateEvaluation {
   asymmetricModifiers: CriticalModifierKey[];
 }
 
+export interface EanOracleProviderTelemetry {
+  requests: number;
+  http_403_429: number;
+  timeouts: number;
+  http_other_errors: number;
+  candidates_returned: number;
+}
+
+export type EanOracleProviderTelemetryMap = Record<
+  EanOracleProviderId,
+  EanOracleProviderTelemetry
+>;
+
 export interface EanOracleSingleLookupResult {
   catalogId: string;
   status:
@@ -199,6 +212,8 @@ export interface EanOracleSingleLookupResult {
   reason: string | null;
   providersQueried: EanOracleProviderId[];
   queriesExecuted: string[];
+  providerTelemetry?: EanOracleProviderTelemetryMap;
+  rejectionCounts?: Partial<Record<EanOracleGateRejectionCode, number>>;
 }
 
 export interface EanOracleBatchSummary {
@@ -216,6 +231,8 @@ export interface EanOracleBatchSummary {
   collisions_flagged_to_curation: number;
   unmatched_count: number;
   error_count: number;
+  provider_telemetry: EanOracleProviderTelemetryMap;
+  rejection_counts: Partial<Record<EanOracleGateRejectionCode, number>>;
   next_offset: number;
   remaining_missing_ean: number;
   outcomes: EanOracleSingleLookupResult[];
@@ -797,6 +814,41 @@ function toBaseMeasure(
   }
 
   return null;
+}
+
+const GENERIC_SINGLE_COUNT_UNITS = new Set<string>(['un', 'und', 'unid', 'unidade', 'unidades']);
+
+/**
+ * Fallback estruturado de medida para candidatos VTEX cujo título (`productName + skuName`)
+ * omite peso/volume/contagem, usando `measurementUnit` + `unitMultiplier` estruturados.
+ * Ignora `kg` (pesável bloqueado na Trava a) e o padrão genérico VTEX `un` com multiplicador 1.
+ */
+export function extractMeasureFromVtexCandidateMetadata(
+  measurementUnit: string | null | undefined,
+  unitMultiplier: number | null | undefined,
+): OracleNormalizedMeasure | null {
+  const rawUnit = typeof measurementUnit === 'string' ? measurementUnit.trim().toLowerCase() : '';
+  if (!rawUnit || rawUnit === 'kg' || rawUnit === 'quilo' || rawUnit === 'quilos') {
+    return null;
+  }
+  if (typeof unitMultiplier !== 'number' || !Number.isFinite(unitMultiplier) || unitMultiplier <= 0) {
+    return null;
+  }
+  if (GENERIC_SINGLE_COUNT_UNITS.has(rawUnit) && unitMultiplier <= 1) {
+    return null;
+  }
+  const base = toBaseMeasure(unitMultiplier, rawUnit);
+  if (!base || base.valueBase <= 0) return null;
+  const formattedMultiplier = Number.isInteger(unitMultiplier)
+    ? String(unitMultiplier)
+    : String(Math.round(unitMultiplier * 1000) / 1000);
+  return {
+    valueBase: base.valueBase,
+    baseUnit: base.baseUnit,
+    packUnits: 1,
+    unitValueBase: base.valueBase,
+    rawLabel: `${formattedMultiplier}${rawUnit}`,
+  };
 }
 
 /**
@@ -1618,12 +1670,16 @@ export function evaluateOracleCandidateMasterDataGates(params: {
     };
   }
 
-  // Trava (b): Marca + Medida (±5%)
+  // Trava (b): Marca + Medida (±5%), com fallback estruturado (measurementUnit + unitMultiplier) quando o título omite a medida
+  const candidateMeasure =
+    extractOracleNormalizedMeasure([candFullTitle]) ??
+    extractMeasureFromVtexCandidateMetadata(candidate.measurementUnit, candidate.unitMultiplier);
   const brandMeasureCheck = evaluateOracleBrandAndMeasureMatch({
     targetBrand: params.targetBrand,
     targetMeasure: params.targetMeasure,
     candidateBrand: candidate.brand,
     candidateTitle: candFullTitle,
+    candidateMeasure,
     targetBrandIsFallback: params.targetBrandIsFallback,
     targetFallbackDistinctiveTokens: params.targetFallbackDistinctiveTokens,
     targetFallbackAllTokens: params.targetFallbackAllTokens,
@@ -1757,8 +1813,26 @@ export function buildEanOracleAsciiQueries(params: {
   ].filter(Boolean);
   pushAscii(primaryParts.join(' '));
 
+  // 2ª query enxuta de fallback (`marca + 2–3 tokens principais + medida`, sem ruído de embalagem/fiscal)
+  const coreSourceText =
+    params.expandedDescription && params.expandedDescription.trim().length > 0
+      ? params.expandedDescription
+      : params.displayDescription;
+  const rawCoreTokens = extractCoreProductTokens(coreSourceText, params.brand);
+  const uniqueCoreTokens: string[] = [];
+  for (const tok of rawCoreTokens) {
+    if (!uniqueCoreTokens.includes(tok)) {
+      uniqueCoreTokens.push(tok);
+    }
+    if (uniqueCoreTokens.length >= 3) break;
+  }
+  const leanParts = [brandAscii, ...uniqueCoreTokens, measureAscii].filter(Boolean);
+  if (leanParts.length >= 2) {
+    pushAscii(leanParts.join(' '));
+  }
+
   const expandedAscii = normalizeRetailSearchQueryAscii(params.expandedDescription);
-  if (expandedAscii && expandedAscii.toLowerCase() !== displayAscii.toLowerCase()) {
+  if (queries.length < 2 && expandedAscii && expandedAscii.toLowerCase() !== displayAscii.toLowerCase()) {
     const expandedLowerTokens = new Set(
       expandedAscii
         .toLowerCase()
@@ -1870,14 +1944,48 @@ export function parseVtexOracleSearchPayload(
   return out;
 }
 
+function createEmptyProviderTelemetryMap(): EanOracleProviderTelemetryMap {
+  return {
+    angeloni: {
+      requests: 0,
+      http_403_429: 0,
+      timeouts: 0,
+      http_other_errors: 0,
+      candidates_returned: 0,
+    },
+    supermuffato: {
+      requests: 0,
+      http_403_429: 0,
+      timeouts: 0,
+      http_other_errors: 0,
+      candidates_returned: 0,
+    },
+    gigaatacado: {
+      requests: 0,
+      http_403_429: 0,
+      timeouts: 0,
+      http_other_errors: 0,
+      candidates_returned: 0,
+    },
+  };
+}
+
+interface SingleOracleProviderQueryResult {
+  candidates: EanOracleVtexCandidate[];
+  httpStatus: number | null;
+  outcome: 'ok' | 'http_403_429' | 'timeout' | 'http_other_error';
+}
+
 async function querySingleOracleProvider(params: {
   providerSpec: EanOracleProviderSpec;
   asciiQuery: string;
   fetchFn: FetchLike;
   timeoutMs: number;
-}): Promise<EanOracleVtexCandidate[]> {
+}): Promise<SingleOracleProviderQueryResult> {
   const built = buildEanOracleSearchUrl(params.providerSpec, params.asciiQuery);
-  if (!built) return [];
+  if (!built) {
+    return { candidates: [], httpStatus: null, outcome: 'ok' };
+  }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), params.timeoutMs);
@@ -1892,16 +2000,32 @@ async function querySingleOracleProvider(params: {
       headers,
       signal: controller.signal,
     });
+    if (response.status === 403 || response.status === 429) {
+      return { candidates: [], httpStatus: response.status, outcome: 'http_403_429' };
+    }
     // VTEX retorna HTTP 200 ou HTTP 206 (Partial Content) em buscas paginadas
     if (!response.ok && response.status !== 206) {
-      return [];
+      return { candidates: [], httpStatus: response.status, outcome: 'http_other_error' };
     }
     const text = await response.text();
-    if (!text) return [];
+    if (!text) {
+      return { candidates: [], httpStatus: response.status, outcome: 'ok' };
+    }
     const parsed = JSON.parse(text) as unknown;
-    return parseVtexOracleSearchPayload(params.providerSpec.id, parsed);
-  } catch {
-    return [];
+    return {
+      candidates: parseVtexOracleSearchPayload(params.providerSpec.id, parsed),
+      httpStatus: response.status,
+      outcome: 'ok',
+    };
+  } catch (err) {
+    const isTimeout =
+      controller.signal.aborted ||
+      (err instanceof Error && (err.name === 'AbortError' || /abort|timeout/i.test(err.message)));
+    return {
+      candidates: [],
+      httpStatus: null,
+      outcome: isTimeout ? 'timeout' : 'http_other_error',
+    };
   } finally {
     clearTimeout(timer);
   }
@@ -2064,14 +2188,28 @@ export async function enrichSingleCatalogSkuViaEanOracle(params: {
 
   const providersQueried: EanOracleProviderId[] = [];
   const queriesExecuted: string[] = [];
+  const providerTelemetry = createEmptyProviderTelemetryMap();
+  const rejectionCounts: Partial<Record<EanOracleGateRejectionCode, number>> = {};
   let lastRejectionCode: EanOracleGateRejectionCode | null = null;
   let lastReason: string | null = null;
+  let hadAnySuccessfulProviderResponse = false;
+  let hadAnyProviderTransportFailure = false;
 
   // Cascata estrita: 1) Angeloni → 2) Super Muffato → 3) Giga Atacado
   for (const providerSpec of EAN_ORACLE_PROVIDERS) {
     providersQueried.push(providerSpec.id);
+    const provStats = providerTelemetry[providerSpec.id];
+    let providerPrimaryReturnedCandidates = false;
+    let providerHitBlockingFailure = false;
 
-    for (const asciiQuery of asciiQueries) {
+    for (let qIdx = 0; qIdx < asciiQueries.length; qIdx += 1) {
+      // 2ª query enxuta roda apenas como fallback quando a query completa retornar 0 candidatos
+      // (e sem insistir em provedor que já bloqueou com 403/429 ou timeout).
+      if (qIdx > 0 && (providerPrimaryReturnedCandidates || providerHitBlockingFailure)) {
+        break;
+      }
+
+      const asciiQuery = asciiQueries[qIdx]!;
       if (jitterMs > 0) {
         await sleepMs(Math.floor(Math.random() * jitterMs));
       }
@@ -2079,12 +2217,38 @@ export async function enrichSingleCatalogSkuViaEanOracle(params: {
         queriesExecuted.push(asciiQuery);
       }
 
-      const candidates = await querySingleOracleProvider({
+      provStats.requests += 1;
+      const queryResult = await querySingleOracleProvider({
         providerSpec,
         asciiQuery,
         fetchFn,
         timeoutMs,
       });
+
+      if (queryResult.outcome === 'http_403_429') {
+        provStats.http_403_429 += 1;
+        hadAnyProviderTransportFailure = true;
+        providerHitBlockingFailure = true;
+        continue;
+      }
+      if (queryResult.outcome === 'timeout') {
+        provStats.timeouts += 1;
+        hadAnyProviderTransportFailure = true;
+        providerHitBlockingFailure = true;
+        continue;
+      }
+      if (queryResult.outcome === 'http_other_error') {
+        provStats.http_other_errors += 1;
+        hadAnyProviderTransportFailure = true;
+        continue;
+      }
+
+      hadAnySuccessfulProviderResponse = true;
+      const candidates = queryResult.candidates;
+      provStats.candidates_returned += candidates.length;
+      if (qIdx === 0 && candidates.length > 0) {
+        providerPrimaryReturnedCandidates = true;
+      }
 
       for (const cand of candidates) {
         const evalResult = evaluateOracleCandidateMasterDataGates({
@@ -2103,6 +2267,10 @@ export async function enrichSingleCatalogSkuViaEanOracle(params: {
         if (!evalResult.accepted) {
           lastRejectionCode = evalResult.rejectionCode;
           lastReason = evalResult.reason;
+          if (evalResult.rejectionCode) {
+            rejectionCounts[evalResult.rejectionCode] =
+              (rejectionCounts[evalResult.rejectionCode] ?? 0) + 1;
+          }
           continue;
         }
 
@@ -2126,6 +2294,8 @@ export async function enrichSingleCatalogSkuViaEanOracle(params: {
 
         if (existingOwnerId && existingOwnerId !== doc.id) {
           // Colisão detectada: NUNCA grava o EAN duplicado; sinaliza para a Mesa de Curadoria
+          rejectionCounts.duplicate_ean_collision =
+            (rejectionCounts.duplicate_ean_collision ?? 0) + 1;
           const curationReason = `Trava (d) Oráculo de EAN (${providerSpec.id}): EAN ${cand.ean} já pertence ao SKU ${existingOwnerId} em global_products_catalog.`;
           await store.patchCatalogDoc(
             doc.id,
@@ -2150,6 +2320,8 @@ export async function enrichSingleCatalogSkuViaEanOracle(params: {
             reason: curationReason,
             providersQueried,
             queriesExecuted,
+            providerTelemetry,
+            rejectionCounts,
           };
         }
 
@@ -2187,9 +2359,30 @@ export async function enrichSingleCatalogSkuViaEanOracle(params: {
           reason: null,
           providersQueried,
           queriesExecuted,
+          providerTelemetry,
+          rejectionCounts,
         };
       }
     }
+  }
+
+  // Não mascarar falhas de HTTP/timeout em todos os provedores como simples `unmatched`
+  if (!hadAnySuccessfulProviderResponse && hadAnyProviderTransportFailure) {
+    return {
+      catalogId: doc.id,
+      status: 'error',
+      ean: null,
+      provider: null,
+      matchedProductName: null,
+      matchedBrand: null,
+      collidedWithCatalogId: null,
+      rejectionCode: null,
+      reason: 'Todos os provedores do Oráculo de EAN falharam por HTTP/timeout.',
+      providersQueried,
+      queriesExecuted,
+      providerTelemetry,
+      rejectionCounts,
+    };
   }
 
   return {
@@ -2204,6 +2397,8 @@ export async function enrichSingleCatalogSkuViaEanOracle(params: {
     reason: lastReason ?? 'Nenhum candidato aprovado nas 4 Travas de Master Data nas 3 redes auxiliares.',
     providersQueried,
     queriesExecuted,
+    providerTelemetry,
+    rejectionCounts,
   };
 }
 
@@ -2405,12 +2600,34 @@ export async function runEanOracleCascadeBatch(
     supermuffato: 0,
     gigaatacado: 0,
   };
+  const batchProviderTelemetry = createEmptyProviderTelemetryMap();
+  const batchRejectionCounts: Partial<Record<EanOracleGateRejectionCode, number>> = {};
   let enrichedCount = 0;
   let collisionsFlagged = 0;
   let unmatchedCount = 0;
   let errorCount = 0;
 
   for (const out of finalOutcomes) {
+    if (out.providerTelemetry) {
+      for (const providerId of EAN_ORACLE_CASCADE_ORDER) {
+        const src = out.providerTelemetry[providerId];
+        const dst = batchProviderTelemetry[providerId];
+        dst.requests += src.requests;
+        dst.http_403_429 += src.http_403_429;
+        dst.timeouts += src.timeouts;
+        dst.http_other_errors += src.http_other_errors;
+        dst.candidates_returned += src.candidates_returned;
+      }
+    }
+    if (out.rejectionCounts) {
+      for (const [rawCode, count] of Object.entries(out.rejectionCounts)) {
+        if (typeof count === 'number' && count > 0) {
+          const code = rawCode as EanOracleGateRejectionCode;
+          batchRejectionCounts[code] = (batchRejectionCounts[code] ?? 0) + count;
+        }
+      }
+    }
+
     if (out.status === 'enriched') {
       enrichedCount += 1;
       if (out.provider) {
@@ -2447,6 +2664,8 @@ export async function runEanOracleCascadeBatch(
     collisions_flagged_to_curation: collisionsFlagged,
     unmatched_count: unmatchedCount,
     error_count: errorCount,
+    provider_telemetry: batchProviderTelemetry,
+    rejection_counts: batchRejectionCounts,
     next_offset: nextOffset,
     remaining_missing_ean: remainingMissingEan,
     outcomes: finalOutcomes,
@@ -2472,6 +2691,8 @@ export async function runEanOracleCascadeBatch(
         collisions_flagged_to_curation: summary.collisions_flagged_to_curation,
         unmatched_count: summary.unmatched_count,
         error_count: summary.error_count,
+        provider_telemetry: summary.provider_telemetry,
+        rejection_counts: summary.rejection_counts,
         next_offset: summary.next_offset,
         remaining_missing_ean: summary.remaining_missing_ean,
       })
